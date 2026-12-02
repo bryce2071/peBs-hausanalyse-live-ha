@@ -1,0 +1,237 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "peBs Hausanalyse Live",
+        "description": "Meters and sensors are detected automatically; adjust everything later under Configure.",
+        "data": {
+          "wohnflaeche": "Heated living area",
+          "personen": "People in the household",
+          "baujahr": "Year of construction"
+        },
+        "data_description": {
+          "wohnflaeche": "In m².",
+          "personen": "",
+          "baujahr": ""
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "peBs Hausanalyse Live",
+        "description": "What do you want to configure?",
+        "menu_options": {
+          "haus": "House and household",
+          "waermepumpe": "Heat pump",
+          "heizung": "Rooms and radiators",
+          "strom": "Electricity, PV and battery",
+          "mobilitaet": "Wallbox and EV",
+          "geraete": "Appliances and lights",
+          "messung": "Radiator measurement",
+          "erkennen": "Detect empty fields"
+        }
+      },
+      "erkennen": {
+        "title": "Detect empty fields",
+        "description": "Fills empty fields with detected entities."
+      },
+      "haus": {
+        "title": "House and household",
+        "description": "Basics for comparing with similar houses and households.",
+        "data": {
+          "wohnflaeche": "Heated living area",
+          "personen": "People in the household",
+          "baujahr": "Year of construction",
+          "gradtage": "Heating degree days per year",
+          "strompreis_entitaet": "Electricity price entity",
+          "strompreis": "Electricity price",
+          "einspeiseverguetung_entitaet": "Feed-in tariff entity",
+          "einspeiseverguetung": "Feed-in tariff",
+          "personen_entitaeten": "People for presence",
+          "wetter": "Weather"
+        },
+        "data_description": {
+          "wohnflaeche": "In m².",
+          "gradtage": "0 = calculate from your own outdoor temperature."
+        }
+      },
+      "waermepumpe": {
+        "title": "Heat pump",
+        "description": "",
+        "data": {
+          "wp_luft": "Air-to-water heat pump",
+          "wp_waerme_heizen": "Heat produced (heating)",
+          "wp_waerme_ww": "Heat produced (hot water)",
+          "wp_strom_heizen": "Electricity heating (controller)",
+          "wp_strom_ww": "Electricity hot water (controller)",
+          "wp_strom_messung": "Measured electricity meter",
+          "wp_leistung": "Power",
+          "aussentemp": "Outdoor temperature",
+          "hk_vorlauf_ist": "Heating circuit flow actual",
+          "hk_vorlauf_soll": "Heating circuit flow target",
+          "wp_vorlauf": "Heat pump flow",
+          "wp_ruecklauf": "Heat pump return",
+          "ww_temp": "Hot water temperature",
+          "ww_soll": "Hot water target",
+          "verdichter": "Compressor running",
+          "abtauen": "Defrosting",
+          "wp_ww_betrieb": "Hot water mode",
+          "wp_sperre": "Grid operator lock",
+          "wp_fehler": "Fault",
+          "wp_fehlertext": "Fault text",
+          "heizkurve": "Heating curve slope"
+        },
+        "data_description": {}
+      },
+      "heizung": {
+        "title": "Rooms and radiators",
+        "description": "",
+        "data": {
+          "thermostate": "Radiator thermostats",
+          "raumfuehler": "Room sensors",
+          "raumregler": "Room controllers",
+          "regler_schalter": "Room controller switches",
+          "fenster": "Window contacts",
+          "heizkoerper_ohne": "Radiators without thermostat"
+        },
+        "data_description": {
+          "regler_schalter": "Paused during the radiator measurement.",
+          "heizkoerper_ohne": "One per line, optional floor and 'aus': e.g. 'Cellar room | KG'."
+        }
+      },
+      "strom": {
+        "title": "Electricity, PV and battery",
+        "description": "",
+        "data": {
+          "netz_bezug": "Grid import",
+          "netz_einspeisung": "Grid export",
+          "netz_leistung": "Grid power",
+          "pv_energie": "PV production",
+          "pv_leistung": "PV power",
+          "pv_prognose_heute": "PV forecast today",
+          "pv_prognose_morgen": "PV forecast tomorrow",
+          "wechselrichter_fehler": "Inverter errors",
+          "akku_laden": "Battery charged",
+          "akku_entladen": "Battery discharged",
+          "akku_soc": "Battery state of charge",
+          "akku_kapazitaet": "Battery capacity"
+        },
+        "data_description": {
+          "akku_kapazitaet": "kWh"
+        }
+      },
+      "mobilitaet": {
+        "title": "Wallbox and EV",
+        "description": "",
+        "data": {
+          "wallbox_energie": "Wallbox energy",
+          "wallbox_leistung": "Wallbox power",
+          "auto_name": "Car name",
+          "auto_soc": "Car state of charge",
+          "auto_km": "Odometer",
+          "auto_ladegrenze": "Charge limit",
+          "auto_gesundheit": "Battery health",
+          "solaranteil": "Solar share",
+          "auto_referenz": "Reference consumption"
+        },
+        "data_description": {}
+      },
+      "geraete": {
+        "title": "Appliances and lights",
+        "description": "",
+        "data": {
+          "kuehlschrank": "Fridge",
+          "waschmaschine": "Washing machine",
+          "trockner": "Dryer",
+          "geschirrspueler": "Dishwasher",
+          "weitere_geraete": "Other devices",
+          "lichter": "Lights"
+        },
+        "data_description": {}
+      },
+      "messung": {
+        "title": "Radiator measurement",
+        "description": "",
+        "data": {
+          "messtemperatur": "Measuring temperature",
+          "messung_heizkurve": "Heating curve test as last round",
+          "messung_heizkurve_automatisch": "Change heating curve automatically"
+        },
+        "data_description": {}
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "stufe": {
+        "state": {
+          "ok": "All good",
+          "info": "Info",
+          "hinweis": "Improvement possible",
+          "warnung": "Please check",
+          "alarm": "Fault",
+          "inaktiv": "Not set up"
+        }
+      },
+      "phase": {
+        "state": {
+          "aus": "Not started",
+          "vorbereitung": "Preparation",
+          "runde": "Measuring",
+          "umbau": "Rebuild needed",
+          "fertig": "Done",
+          "abgebrochen": "Cancelled"
+        }
+      }
+    }
+  },
+  "selector": {
+    "aktion": {
+      "options": {
+        "starten": "Start",
+        "weiter": "Next",
+        "zurueck": "Back",
+        "abbrechen": "Cancel"
+      }
+    }
+  },
+  "services": {
+    "analysieren": {
+      "name": "Analyse now",
+      "description": "Fetch data and analyse immediately."
+    },
+    "messung": {
+      "name": "Control radiator measurement",
+      "description": "Start, advance or cancel the guided radiator measurement.",
+      "fields": {
+        "aktion": {
+          "name": "Action",
+          "description": "starten, weiter, zurueck or abbrechen."
+        }
+      }
+    },
+    "befund_ausblenden": {
+      "name": "Hide finding",
+      "description": "Hide a finding for some days (0 = show again).",
+      "fields": {
+        "befund_id": {
+          "name": "Finding",
+          "description": "ID of the finding."
+        },
+        "tage": {
+          "name": "Days",
+          "description": ""
+        }
+      }
+    },
+    "ergebnis": {
+      "name": "Get result",
+      "description": "Returns the complete last result."
+    }
+  }
+}

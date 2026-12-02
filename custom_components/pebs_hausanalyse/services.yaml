@@ -1,0 +1,34 @@
+analysieren:
+
+messung:
+  fields:
+    aktion:
+      required: true
+      example: weiter
+      selector:
+        select:
+          translation_key: aktion
+          options:
+            - starten
+            - weiter
+            - zurueck
+            - abbrechen
+
+befund_ausblenden:
+  fields:
+    befund_id:
+      required: true
+      example: geraete.kuehlschrank_hoch
+      selector:
+        text:
+    tage:
+      required: false
+      default: 7
+      selector:
+        number:
+          min: 0
+          max: 365
+          step: 1
+          unit_of_measurement: Tage
+
+ergebnis:

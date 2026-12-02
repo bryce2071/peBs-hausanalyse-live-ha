@@ -1,0 +1,120 @@
+"""Gemeinsame Energie-Rechnungen: Gesamtverbrauch aus Netz, PV und Akku, Wärmepumpen-Strom, Haushaltsstrom."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from .basis import Daten, median_oder_none, zahl
+
+GERAETE_ARTEN = ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler")
+GERAETE_NAMEN = {
+    "kuehlschrank": "Kühlschrank",
+    "waschmaschine": "Waschmaschine",
+    "trockner": "Trockner",
+    "geschirrspueler": "Geschirrspüler",
+}
+
+
+def pv_ids(D: Daten) -> list[str]:
+    return D.liste("pv_energie")
+
+
+def wp_strom_ids(D: Daten) -> list[str]:
+    """Stromzähler der Wärmepumpe: gemessener Zähler, sonst die ISG-Werte (Heizen + Warmwasser)."""
+    if D.c("wp_strom_messung"):
+        return [D.c("wp_strom_messung")]
+    return [e for e in (D.c("wp_strom_heizen"), D.c("wp_strom_ww")) if e]
+
+
+def wp_isg_ids(D: Daten) -> list[str]:
+    return [e for e in (D.c("wp_strom_heizen"), D.c("wp_strom_ww")) if e]
+
+
+def geraete_ids(D: Daten) -> dict[str, str]:
+    return {art: D.c(art) for art in GERAETE_ARTEN if D.c(art)}
+
+
+def gesamtverbrauch(D: Daten, start: dt.datetime, ende: dt.datetime) -> float | None:
+    """Verbrauch im Haus = Netzbezug − Einspeisung + PV − Akku laden + Akku entladen."""
+    bezug = D.summe(D.c("netz_bezug"), start, ende)
+    if bezug is None:
+        return None
+    einsp = D.summe(D.c("netz_einspeisung"), start, ende) or 0.0
+    pv = sum(D.summe(e, start, ende) or 0.0 for e in pv_ids(D))
+    laden = D.summe(D.c("akku_laden"), start, ende) or 0.0
+    entladen = D.summe(D.c("akku_entladen"), start, ende) or 0.0
+    wert = bezug - einsp + pv - laden + entladen
+    return max(0.0, wert)
+
+
+def tag_gesamt(D: Daten, tag: dt.date) -> float | None:
+    start = D.tagesbeginn(tag)
+    return gesamtverbrauch(D, start, start + dt.timedelta(days=1))
+
+
+def summe_ids(D: Daten, ids: list[str], start: dt.datetime, ende: dt.datetime) -> float | None:
+    werte = [D.summe(e, start, ende) for e in ids]
+    werte = [w for w in werte if w is not None]
+    return sum(werte) if werte else None
+
+
+def wp_strom(D: Daten, start: dt.datetime, ende: dt.datetime) -> float | None:
+    return summe_ids(D, wp_strom_ids(D), start, ende)
+
+
+def wallbox(D: Daten, start: dt.datetime, ende: dt.datetime) -> float | None:
+    return D.summe(D.c("wallbox_energie"), start, ende)
+
+
+def haushalt(D: Daten, start: dt.datetime, ende: dt.datetime) -> float | None:
+    """Haushaltsstrom: Gesamtverbrauch ohne Wärmepumpe und Wallbox."""
+    g = gesamtverbrauch(D, start, ende)
+    if g is None:
+        return None
+    return g - (wp_strom(D, start, ende) or 0.0) - (wallbox(D, start, ende) or 0.0)
+
+
+def preis(D: Daten, key: str, standard: float) -> float:
+    eid = D.c(f"{key}_entitaet")
+    if eid:
+        w = D.wert(eid)
+        if w is not None and 0 < w < 5:
+            return w
+    w = zahl(D.c(key))
+    return w if w is not None and w > 0 else standard
+
+
+def typisch_bis_jetzt(D: Daten, tage: int = 14) -> float | None:
+    """Median des Verbrauchs der letzten Tage jeweils von 0 Uhr bis zur aktuellen Uhrzeit."""
+    seit_mitternacht = D.jetzt - D.tagesbeginn(D.heute)
+    werte = []
+    for i in range(1, tage + 1):
+        start = D.tagesbeginn(D.heute - dt.timedelta(days=i))
+        werte.append(gesamtverbrauch(D, start, start + seit_mitternacht))
+    return median_oder_none(werte)
+
+
+def pv_jetzt_kw(D: Daten) -> float:
+    """Aktuelle PV-Leistung in kW (Sensoren in W oder kW)."""
+    summe = 0.0
+    for eid in D.liste("pv_leistung"):
+        w = D.wert(eid)
+        if w is None:
+            continue
+        einheit = str(D.attr(eid, "unit_of_measurement") or "").lower()
+        summe += abs(w) / 1000 if einheit == "w" or (einheit not in ("kw",) and abs(w) > 100) else abs(w)
+    return summe
+
+
+def pv_spitze_kw(D: Daten, tage: int = 30) -> float | None:
+    """Größte PV-Erzeugung einer Stunde in den letzten Tagen (kWh in einer Stunde ≈ mittlere kW)."""
+    ids = pv_ids(D)
+    if not ids:
+        return None
+    start = D.jetzt - dt.timedelta(days=tage)
+    je_stunde: dict[dt.datetime, float] = {}
+    for eid in ids:
+        for z in D.stundenzeilen(eid, start):
+            if z.delta is not None:
+                je_stunde[z.start] = je_stunde.get(z.start, 0.0) + z.delta
+    return max(je_stunde.values()) if je_stunde else None

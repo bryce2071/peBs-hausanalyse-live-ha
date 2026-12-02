@@ -1,0 +1,484 @@
+"""Wärmepumpe: Arbeitszahl, Heizwärme je Gradtag, Takten, Vorlauf, Warmwasser, Plausibilität der Messwerte."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from . import vergleich as V
+from .basis import (
+    Bereich,
+    Daten,
+    aufzaehlung,
+    de,
+    gradtage,
+    median_oder_none,
+    mittel,
+    prozent,
+    regression,
+    wert_um,
+)
+from .energie import geraete_ids, gesamtverbrauch, wallbox
+
+KEY = "waermepumpe"
+
+
+def saisonbeginn(heute: dt.date) -> dt.date:
+    jahr = heute.year if heute.month >= 9 else heute.year - 1
+    return dt.date(jahr, 9, 1)
+
+
+def _tagesdaten(D: Daten, tag: dt.date) -> dict[str, float | None]:
+    return {
+        "w_h": D.tag_summe(D.c("wp_waerme_heizen"), tag),
+        "w_ww": D.tag_summe(D.c("wp_waerme_ww"), tag),
+        "e_h": D.tag_summe(D.c("wp_strom_heizen"), tag),
+        "e_ww": D.tag_summe(D.c("wp_strom_ww"), tag),
+        "e_mess": D.tag_summe(D.c("wp_strom_messung"), tag),
+        "t": D.tag_mittel(D.c("aussentemp"), tag),
+    }
+
+
+def _summe(*werte: float | None) -> float | None:
+    w = [x for x in werte if x is not None]
+    return sum(w) if w else None
+
+
+def _cop(waerme: float | None, strom: float | None, min_strom: float = 0.5) -> float | None:
+    if waerme is None or strom is None or strom < min_strom:
+        return None
+    return waerme / strom
+
+
+def gradtage_jahr(D: Daten) -> tuple[float, float, str]:
+    """Gradtage und Heiztage der letzten 12 Monate aus der eigenen Außentemperatur – sonst Einstellung bzw. Richtwert."""
+    eid = D.c("aussentemp")
+    if eid:
+        werte = [t for _, t in D.tagesreihe(eid, 365, "mittel") if t is not None]
+        if len(werte) >= 330:
+            kd = sum(gradtage(t) or 0.0 for t in werte) * 365 / len(werte)
+            heiztage = sum(1 for t in werte if t < 15) * 365 / len(werte)
+            return kd, heiztage, "eigene Außentemperatur der letzten 12 Monate"
+    if D.c("gradtage"):
+        return float(D.c("gradtage")), 220.0, "Einstellung"
+    return V.GRADTAGE_STANDARD, 220.0, "Richtwert Oberrhein"
+
+
+def analysieren(D: Daten) -> Bereich:
+    B = Bereich(KEY, "Wärmepumpe", "mdi:heat-pump")
+    if not any(D.c(k) for k in ("wp_waerme_heizen", "wp_strom_heizen", "wp_strom_messung", "verdichter")):
+        B.aktiv = False
+        B.zusammenfassung = "Keine Wärmepumpe eingerichtet."
+        return B
+
+    gestern = D.gestern()
+    tage60 = [gestern - dt.timedelta(days=i) for i in range(59, -1, -1)]
+    daten = {t: _tagesdaten(D, t) for t in tage60}
+    luft = bool(D.c("wp_luft", True))
+    flaeche = float(D.c("wohnflaeche", 0) or 0)
+
+    def isg_strom(x: dict[str, float | None]) -> float | None:
+        return _summe(x["e_h"], x["e_ww"])
+
+    def waerme(x: dict[str, float | None]) -> float | None:
+        return _summe(x["w_h"], x["w_ww"])
+
+    def zeitraum(tage: list[dt.date]) -> dict[str, float | None]:
+        return {k: _summe(*(daten[t][k] for t in tage if t in daten)) for k in ("w_h", "w_ww", "e_h", "e_ww", "e_mess")}
+
+    letzte7 = tage60[-7:]
+    letzte30 = tage60[-30:]
+    z7, z30 = zeitraum(letzte7), zeitraum(letzte30)
+    cop_gestern = _cop(waerme(daten[gestern]), isg_strom(daten[gestern]), 1.0)
+    cop7 = _cop(_summe(z7["w_h"], z7["w_ww"]), _summe(z7["e_h"], z7["e_ww"]), 3)
+    cop30 = _cop(_summe(z30["w_h"], z30["w_ww"]), _summe(z30["e_h"], z30["e_ww"]), 10)
+
+    # Saison seit 1. September (Tageswerte aus der Langzeitstatistik)
+    beginn = saisonbeginn(D.heute)
+    saison_tage = (gestern - beginn).days + 1
+    cop_saison = None
+    if saison_tage >= 7:
+        w_s = _summe(*(_summe(D.tag_summe(D.c("wp_waerme_heizen"), t), D.tag_summe(D.c("wp_waerme_ww"), t))
+                       for t in (beginn + dt.timedelta(days=i) for i in range(saison_tage))))
+        e_s = _summe(*(_summe(D.tag_summe(D.c("wp_strom_heizen"), t), D.tag_summe(D.c("wp_strom_ww"), t))
+                       for t in (beginn + dt.timedelta(days=i) for i in range(saison_tage))))
+        cop_saison = _cop(w_s, e_s, 30)
+
+    if cop_gestern is not None or cop7 is not None:
+        B.kennzahl("cop_gestern", "Arbeitszahl gestern", cop_gestern, "", 2, symbol="mdi:gauge",
+                   vergleich=f"7 Tage {de(cop7, 2)} · 30 Tage {de(cop30, 2)}")
+    if cop_saison is not None:
+        B.kennzahl("cop_saison", "Arbeitszahl seit 1.9.", cop_saison, "", 2, symbol="mdi:calendar-range",
+                   vergleich=f"Feldtest Luft/Wasser mit Heizkörpern Ø {de(V.JAZ_LUFT_HEIZKOERPER, 1)}")
+    B.kpi.update({"cop_gestern": cop_gestern, "cop_7_tage": cop7, "cop_saison": cop_saison})
+
+    heute_w = _summe(D.heute_bisher(D.c("wp_waerme_heizen")), D.heute_bisher(D.c("wp_waerme_ww")))
+    heute_e = D.heute_bisher(D.c("wp_strom_messung")) if D.c("wp_strom_messung") else _summe(
+        D.heute_bisher(D.c("wp_strom_heizen")), D.heute_bisher(D.c("wp_strom_ww")))
+    B.kennzahl("heute", "Heute Wärme / Strom", None, text=f"{de(heute_w, 0)} / {de(heute_e, 1)} kWh",
+               symbol="mdi:fire")
+
+    # --- Heizwärme je Gradtag
+    def kd(t: dt.date) -> float | None:
+        return gradtage(daten[t]["t"]) if t in daten else None
+
+    def waerme_je_kd(tage: list[dt.date]) -> float | None:
+        w = [(daten[t]["w_h"], kd(t)) for t in tage]
+        w = [(a, b) for a, b in w if a is not None and b is not None and b >= 3]
+        if len(w) < 3:
+            return None
+        return sum(a for a, _ in w) / sum(b for _, b in w)
+
+    je_kd7 = waerme_je_kd(letzte7)
+    je_kd_basis = waerme_je_kd(tage60[-35:-7])
+    if je_kd7 is not None:
+        B.kennzahl("waerme_je_gradtag", "Heizwärme je Gradtag", je_kd7, "kWh/Kd", 2, symbol="mdi:thermometer-lines",
+                   vergleich=f"Wochen davor {de(je_kd_basis, 2)}" if je_kd_basis else None)
+        B.kpi["waerme_je_gradtag"] = je_kd7
+
+    gt_jahr, heiztage, gt_quelle = gradtage_jahr(D)
+    punkte_w = [(kd(t), daten[t]["w_h"]) for t in tage60]
+    punkte_w = [(a, b) for a, b in punkte_w if a is not None and b is not None]
+    reg_w = regression(punkte_w)
+    heiz_jahr = None
+    if reg_w and reg_w[1] > 0 and reg_w[2] >= 0.3:
+        # Wärme je Tag = Sockel + Steigung × Gradtage → aufs Jahr: Steigung × Jahresgradtage + Sockel × Heiztage
+        heiz_jahr = reg_w[1] * gt_jahr + max(0.0, reg_w[0]) * heiztage
+    elif je_kd_basis or je_kd7:
+        heiz_jahr = (je_kd_basis or je_kd7 or 0) * gt_jahr
+    if heiz_jahr and flaeche > 20:
+        je_m2 = heiz_jahr / flaeche
+        B.kennzahl("heizwaerme_m2", "Heizwärme aufs Jahr", je_m2, "kWh/m²", 0, symbol="mdi:home-thermometer",
+                   vergleich=f"{de(heiz_jahr, 0)} kWh bei {de(gt_jahr, 0)} Gradtagen ({gt_quelle})")
+        B.kpi["heizwaerme_m2"] = je_m2
+
+    # --- Mehr Heizwärme als sonst?
+    if je_kd7 is not None and je_kd_basis is not None and je_kd7 > je_kd_basis * 1.2:
+        gruende = []
+        fuehler = D.liste("raumfuehler")
+        if fuehler:
+            r_jetzt = mittel(D.mittelwert(f, D.tagesbeginn(letzte7[0]), D.tagesbeginn(D.heute)) for f in fuehler)
+            r_vorher = mittel(D.mittelwert(f, D.tagesbeginn(tage60[-35]), D.tagesbeginn(letzte7[0])) for f in fuehler)
+            if r_jetzt is not None and r_vorher is not None and r_jetzt - r_vorher >= 0.4:
+                gruende.append(f"die Räume waren im Mittel {de(r_jetzt - r_vorher, 1)} K wärmer ({de(r_jetzt)} statt {de(r_vorher)} °C)")
+        offen7 = sum(D.dauer(f, D.tagesbeginn(letzte7[0]), D.tagesbeginn(D.heute), ("on", "open")) for f in D.liste("fenster"))
+        offen_vorher = sum(D.dauer(f, D.tagesbeginn(tage60[-35]), D.tagesbeginn(letzte7[0]), ("on", "open")) for f in D.liste("fenster"))
+        if offen7 > 0 and offen7 / 7 > max(1800, offen_vorher / 28 * 1.5):
+            gruende.append(f"Fenster standen länger offen (Ø {de(offen7 / 7 / 3600, 1)} h am Tag)")
+        B.neu(
+            "mehr_heizwaerme", "hinweis", "Haus braucht mehr Heizwärme als sonst",
+            f"Je Gradtag gingen in den letzten 7 Tagen {de(je_kd7, 2)} kWh Wärme ins Haus, in den Wochen davor {de(je_kd_basis, 2)} kWh "
+            f"({prozent(je_kd7 / je_kd_basis - 1, vorzeichen=True)}). Der Wert ist um das Wetter bereinigt.",
+            warum=("Mögliche Gründe: " + aufzaehlung(gruende) + ".") if gruende else
+            "Wetterbereinigt ist der Bedarf gestiegen. Häufige Gründe: höhere Raumtemperaturen, offene Fenster/Türen, Wind, weniger Sonne.",
+            tipp="Raumtemperaturen und Lüftung prüfen. Ein Grad weniger spart rund 6 % Heizenergie.",
+            quelle=V.PROZENT_JE_GRAD_QUELLE,
+            symbol="mdi:home-alert",
+        )
+
+    # --- Arbeitszahl schlechter als sonst bei ähnlichem Wetter?
+    punkte_cop = []
+    for t in tage60[:-1]:
+        x = daten[t]
+        c = _cop(waerme(x), isg_strom(x), 3)
+        if c is not None and x["t"] is not None:
+            punkte_cop.append((x["t"], c))
+    t_gestern = daten[gestern]["t"]
+    erwartet = None
+    if cop_gestern is not None and t_gestern is not None:
+        aehnlich = [c for t, c in punkte_cop if abs(t - t_gestern) <= 2]
+        if len(aehnlich) >= 4:
+            erwartet = median_oder_none(aehnlich)
+        else:
+            reg = regression(punkte_cop)
+            if reg and reg[2] > 0.2:
+                erwartet = reg[0] + reg[1] * t_gestern
+    if cop_gestern is not None and erwartet and cop_gestern < erwartet * 0.85 and (isg_strom(daten[gestern]) or 0) >= 3:
+        gruende = []
+        ww_anteil = (daten[gestern]["w_ww"] or 0) / max(1e-6, waerme(daten[gestern]) or 1)
+        ww_sonst = median_oder_none((daten[t]["w_ww"] or 0) / max(1e-6, waerme(daten[t]) or 1) for t in letzte30 if waerme(daten[t]))
+        if ww_sonst is not None and ww_anteil > ww_sonst + 0.1:
+            gruende.append(f"mehr Warmwasser ({prozent(ww_anteil)} der Wärme statt {prozent(ww_sonst)}) – das braucht höhere Temperaturen")
+        g_s, g_e = D.tagesbeginn(gestern), D.tagesbeginn(D.heute)
+        abt = len(D.einschaltungen(D.c("abtauen"), g_s, g_e, luecke_s=60))
+        if abt >= 8:
+            gruende.append(f"{abt}× abgetaut")
+        if D.c("ww_temp"):
+            ww_max = D.tag_maximum(D.c("ww_temp"), gestern)
+            if ww_max is not None and ww_max >= 55:
+                gruende.append(f"Warmwasser bis {de(ww_max, 0)} °C aufgeheizt (Legionellen-Programm?)")
+        B.neu(
+            "cop_schlechter", "hinweis", "Wärmepumpe arbeitete gestern weniger effizient",
+            f"Arbeitszahl gestern {de(cop_gestern, 2)} – an Tagen mit ähnlicher Außentemperatur (Ø {de(t_gestern)} °C) sonst etwa {de(erwartet, 2)}.",
+            warum=("Auffällig: " + aufzaehlung(gruende) + ".") if gruende else
+            "Kein offensichtlicher Grund in den Daten. Mögliche Ursachen: höhere Vorlauftemperatur, Vereisung, häufiges Takten.",
+            tipp="Bleibt der Wert mehrere Tage niedrig: Außengerät (Laub, Schnee, Eis) und Einstellungen prüfen.",
+            symbol="mdi:gauge-low",
+        )
+
+    # --- Plausibilität: ISG-Strom vs. echter Zähler, Energiebilanz
+    s30, e30 = D.tagesbeginn(letzte30[0]), D.tagesbeginn(D.heute)
+    isg30 = _summe(z30["e_h"], z30["e_ww"])
+    mess30 = z30["e_mess"]
+    w30 = _summe(z30["w_h"], z30["w_ww"])
+    if isg30 and mess30 and mess30 > 20:
+        abw = isg30 / mess30 - 1
+        B.kennzahl("strom_vergleich", "Strom laut Steuerung / Zähler (30 T.)", None,
+                   text=f"{de(isg30, 0)} / {de(mess30, 0)} kWh", symbol="mdi:meter-electric")
+        B.kpi["strom_abweichung"] = abw
+        if abs(abw) > 0.25:
+            saetze = []
+            gesamt = gesamtverbrauch(D, s30, e30)
+            if gesamt:
+                anderes = (wallbox(D, s30, e30) or 0) + sum(D.summe(e, s30, e30) or 0 for e in geraete_ids(D).values())
+                rest_isg = gesamt - isg30 - anderes
+                rest_mess = gesamt - mess30 - anderes
+                if rest_isg < 0 <= rest_mess:
+                    saetze.append(
+                        f"Laut Netz, PV und Akku hat das ganze Haus in 30 Tagen {de(gesamt, 0)} kWh verbraucht. Mit dem Wert der Steuerung "
+                        f"bliebe für alle übrigen Verbraucher nichts übrig ({de(rest_isg, 0)} kWh) – die Steuerung zeigt zu viel an."
+                    )
+                elif rest_mess < 0 <= rest_isg:
+                    saetze.append("Mit dem Zählerwert ginge die Energiebilanz des Hauses nicht auf – der Zähler misst zu viel.")
+            cop_mess = _cop(w30, mess30, 10)
+            if cop_mess and cop_mess > (5.5 if luft else 6.5):
+                saetze.append(
+                    f"Mit dem gemessenen Strom ergäbe sich eine Arbeitszahl von {de(cop_mess, 1)} – für eine "
+                    f"{'Luft-' if luft else ''}Wärmepumpe im Winter unrealistisch hoch. Dann sind auch die Wärmemengen der Steuerung zu hoch "
+                    "(die Steuerung schätzt sie, sie misst sie nicht)."
+                )
+            B.neu(
+                "messung_plausibel", "warnung", "Strommessungen der Wärmepumpe passen nicht zusammen",
+                f"Die Steuerung meldet in 30 Tagen {de(isg30, 0)} kWh Strom, der Zähler {de(mess30, 0)} kWh ({prozent(abw, vorzeichen=True)}).",
+                warum=" ".join(saetze) or "Einer der beiden Werte stimmt nicht.",
+                tipp="Echte Arbeitszahlen gibt es nur mit Wärmemengenzähler. Bis dahin vergleicht die Analyse vor allem mit euren eigenen "
+                "Vortagen – Trends (besser/schlechter) bleiben aussagekräftig. Beim Stromzähler prüfen, ob alle Phasen der Wärmepumpe "
+                "erfasst sind.",
+                werte={"steuerung_kwh": isg30, "zaehler_kwh": mess30, "cop_mit_zaehler": cop_mess},
+                symbol="mdi:scale-unbalanced",
+            )
+    leistung = D.wert(D.c("wp_leistung"))
+    if leistung is not None and leistung < -100 and D.an(D.c("verdichter")):
+        B.neu(
+            "leistung_negativ", "info", "Leistung der Wärmepumpe wird negativ gemessen",
+            f"Der Zähler zeigt gerade {de(leistung, 0)} W, obwohl der Verdichter läuft.",
+            warum="Die Stromzangen sitzen vermutlich andersherum. Die Analyse rechnet mit dem Betrag.",
+            tipp="Für korrekte Anzeigen in anderen Karten die Zangen umdrehen oder in der Shelly-App die Richtung umkehren.",
+            symbol="mdi:swap-horizontal",
+        )
+
+    # --- Takten, Abtauen, Sperrzeit (gestern)
+    g_s, g_e = D.tagesbeginn(gestern), D.tagesbeginn(D.heute)
+    if D.c("verdichter"):
+        laeufe = D.einschaltungen(D.c("verdichter"), g_s, g_e, luecke_s=120)
+        laeufe_heute = D.einschaltungen(D.c("verdichter"), D.tagesbeginn(D.heute), D.jetzt, luecke_s=120)
+        if laeufe or laeufe_heute:
+            dauer_min = mittel((b - a).total_seconds() / 60 for a, b in laeufe)
+            B.kennzahl("starts", "Verdichter-Starts gestern", len(laeufe), "", 0, symbol="mdi:restart",
+                       vergleich=f"Ø Laufzeit {de(dauer_min, 0)} min · heute {len(laeufe_heute)}")
+            B.kpi["starts_gestern"] = float(len(laeufe))
+            B.kpi["laufzeit_min"] = dauer_min
+            if len(laeufe) >= 24 and dauer_min is not None and dauer_min < 15:
+                B.neu(
+                    "takten", "hinweis", "Wärmepumpe taktet",
+                    f"Gestern {len(laeufe)} Starts mit im Mittel nur {de(dauer_min, 0)} Minuten Laufzeit.",
+                    warum="Kurze Läufe kosten Effizienz und verschleißen den Verdichter. Typisch, wenn die Wärmepumpe mehr leisten kann, als "
+                    "das Haus gerade abnimmt, oder wenn viele Heizkörper zugedreht sind.",
+                    tipp="Heizkörper möglichst offen lassen (Raumtemperatur über die Heizkurve statt über zugedrehte Ventile), "
+                    "Schalthysterese der Wärmepumpe vergrößern lassen.",
+                    symbol="mdi:sine-wave",
+                )
+    if D.c("abtauen"):
+        abt = len(D.einschaltungen(D.c("abtauen"), g_s, g_e, luecke_s=60))
+        if abt:
+            B.kennzahl("abtauen", "Abtauungen gestern", abt, "", 0, symbol="mdi:snowflake-melt")
+    if D.c("wp_sperre"):
+        gesperrt = D.dauer(D.c("wp_sperre"), g_s, g_e)
+        if gesperrt >= 3 * 3600:
+            B.neu(
+                "sperrzeit", "info", "Lange Sperrzeit des Netzbetreibers",
+                f"Gestern war die Wärmepumpe {de(gesperrt / 3600, 1)} h gesperrt.",
+                warum="In der Sperrzeit läuft keine Heizung; danach muss die Wärmepumpe nachholen (höhere Leistung, schlechtere Arbeitszahl).",
+                symbol="mdi:transmission-tower-off",
+            )
+
+    # --- Vorlauf: erzeugt die WP wärmeres Wasser als der Heizkreis braucht? Spreizung?
+    if D.c("wp_vorlauf") and D.c("hk_vorlauf_soll") and D.c("verdichter"):
+        start = D.jetzt - dt.timedelta(days=3)
+        vor = D.fuenfzeilen(D.c("wp_vorlauf"), start)
+        soll = {z.start: z.mittel for z in D.fuenfzeilen(D.c("hk_vorlauf_soll"), start)}
+        rueck = {z.start: z.mittel for z in D.fuenfzeilen(D.c("wp_ruecklauf"), start)} if D.c("wp_ruecklauf") else {}
+        verd = [(v, b, 1.0 if (z or "").lower() == "on" else 0.0) for v, b, z, _ in D.segmente(D.c("verdichter"), start)]
+        ww = [(v, b, 1.0 if (z or "").lower() == "on" else 0.0) for v, b, z, _ in D.segmente(D.c("wp_ww_betrieb"), start)] if D.c("wp_ww_betrieb") else []
+        abt = [(v, b, 1.0 if (z or "").lower() == "on" else 0.0) for v, b, z, _ in D.segmente(D.c("abtauen"), start)] if D.c("abtauen") else []
+        ueber, spreiz = [], []
+        for z in vor:
+            mitte = z.start + dt.timedelta(minutes=2, seconds=30)
+            if wert_um(verd, mitte) != 1.0 or (ww and wert_um(ww, mitte) == 1.0) or (abt and wert_um(abt, mitte) == 1.0):
+                continue
+            if z.mittel is None:
+                continue
+            s = soll.get(z.start)
+            if s is not None and s > 20:
+                ueber.append(z.mittel - s)
+            r = rueck.get(z.start)
+            if r is not None:
+                spreiz.append(z.mittel - r)
+        u = mittel(ueber) if len(ueber) >= 24 else None
+        sp = mittel(spreiz) if len(spreiz) >= 24 else None
+        if sp is not None:
+            B.kennzahl("spreizung", "Spreizung Vor-/Rücklauf (Heizen)", sp, "K", 1, symbol="mdi:arrow-expand-vertical")
+            B.kpi["spreizung"] = sp
+        if u is not None:
+            B.kennzahl("ueberhoehung", "Vorlauf WP über Soll", u, "K", 1, symbol="mdi:thermometer-chevron-up")
+            if u >= 5:
+                B.neu(
+                    "vorlauf_hoch", "hinweis", "Wärmepumpe heizt wärmer als nötig",
+                    f"Beim Heizen lag der Vorlauf der Wärmepumpe in den letzten 3 Tagen im Mittel {de(u, 1)} K über dem, was der Heizkreis verlangt.",
+                    warum=f"Jedes Kelvin mehr kostet grob {de(V.COP_JE_KELVIN * 100, 1)} % Effizienz. Ursachen: Pufferspeicher mit Mischer, "
+                    "große Schalthysterese, Puffer-Solltemperatur höher als der Heizkreis.",
+                    tipp="Puffer-Soll an den Heizkreis koppeln bzw. Überhöhung/Hysterese reduzieren (Fachbetrieb oder ISG-Einstellungen).",
+                    symbol="mdi:thermometer-high",
+                )
+            if sp is not None and sp < 3 and u >= 3:
+                B.neu(
+                    "spreizung_klein", "info", "Kleine Spreizung beim Heizen",
+                    f"Vor- und Rücklauf der Wärmepumpe liegen beim Heizen nur {de(sp, 1)} K auseinander.",
+                    warum="Sehr viel Durchfluss bei wenig Wärmeabnahme – typisch, wenn viele Heizkörper zu sind oder der Puffer "
+                    "schon warm ist.",
+                    symbol="mdi:arrow-collapse-vertical",
+                )
+
+    # --- Heizkurve aus den Daten
+    if D.c("hk_vorlauf_soll") and D.c("aussentemp"):
+        punkte = []
+        for z in D.stundenzeilen(D.c("hk_vorlauf_soll"), D.jetzt - dt.timedelta(days=30)):
+            t = next((y.mittel for y in D.stundenzeilen(D.c("aussentemp"), z.start, z.start + dt.timedelta(hours=1))), None)
+            if z.mittel is not None and t is not None and z.mittel > 20 and t < 15:
+                punkte.append((t, z.mittel))
+        reg = regression(punkte)
+        if reg:
+            bei0, bei_minus10 = reg[0], reg[0] - 10 * reg[1]
+            steigung = D.wert(D.c("heizkurve"))
+            B.kennzahl("heizkurve", "Vorlauf-Soll bei 0 °C / −10 °C", None,
+                       text=f"{de(bei0, 1)} / {de(bei_minus10, 1)} °C", symbol="mdi:chart-bell-curve-cumulative",
+                       vergleich=f"eingestellte Steigung {de(steigung, 2)}" if steigung is not None else None)
+            B.extra["heizkurve"] = {"bei_0": bei0, "bei_minus_10": bei_minus10, "steigung": steigung}
+
+    # --- Warmwasser
+    ww30 = [daten[t]["w_ww"] for t in letzte30]
+    ww_tag = mittel(ww30)
+    if ww_tag is not None and flaeche > 20:
+        ref = V.WARMWASSER_KWH_M2 * flaeche / 365
+        B.kennzahl("warmwasser", "Warmwasser-Wärme je Tag", ww_tag, "kWh", 1, symbol="mdi:water-boiler",
+                   vergleich=f"Rechenwert {de(ref, 1)} kWh")
+        B.kpi["warmwasser_tag"] = ww_tag
+        if ww_tag > ref * 1.5 and ww_tag - ref > 2:
+            gruende = []
+            ziel = D.wert(D.c("ww_soll"))
+            if ziel is not None and ziel >= 50:
+                gruende.append(f"Speicher-Soll {de(ziel, 0)} °C")
+            gruende.append("Zirkulationspumpe (läuft sie rund um die Uhr?)")
+            gruende.append("viele Wannenbäder")
+            gruende.append("Legionellen-Aufheizungen")
+            B.neu(
+                "warmwasser_hoch", "hinweis", "Warmwasser braucht viel Energie",
+                f"Für Warmwasser gingen im Mittel {de(ww_tag, 1)} kWh Wärme am Tag drauf – rund {de(ww_tag / ref, 1)}-mal so viel "
+                f"wie der Rechenwert für {de(flaeche, 0)} m².",
+                warum="Mögliche Gründe: " + aufzaehlung(gruende) + ".",
+                tipp="Zirkulation per Zeitprogramm nur morgens/abends laufen lassen, Speichertemperatur so niedrig wie hygienisch "
+                "möglich (Legionellen-Schutz beachten).",
+                quelle=V.WARMWASSER_QUELLE,
+                symbol="mdi:water-thermometer",
+            )
+
+    # --- Jahresstrom je m² (Heizspiegel)
+    strom_ids = [D.c("wp_strom_messung")] if D.c("wp_strom_messung") else [x for x in (D.c("wp_strom_heizen"), D.c("wp_strom_ww")) if x]
+    if strom_ids and flaeche > 20:
+        jahr_werte = [_summe(*(D.tag_summe(e, t) for e in strom_ids)) for t in (gestern - dt.timedelta(days=i) for i in range(365))]
+        vorhanden = [w for w in jahr_werte if w is not None]
+        quelle_text = ""
+        if len(vorhanden) >= 330:
+            strom_jahr = sum(vorhanden) * 365 / len(vorhanden)
+            quelle_text = "letzte 12 Monate"
+        else:
+            punkte_e = []
+            for t in tage60:
+                e = _summe(*(daten[t][k] for k in (("e_mess",) if D.c("wp_strom_messung") else ("e_h", "e_ww"))))
+                if e is not None and kd(t) is not None:
+                    punkte_e.append((kd(t), e))
+            reg = regression(punkte_e)
+            strom_jahr = (max(0.0, reg[0]) * 365 + reg[1] * gt_jahr) if reg and reg[1] > 0 and reg[2] >= 0.3 else None
+            quelle_text = "hochgerechnet über die Gradtage"
+        if strom_jahr:
+            je_m2 = strom_jahr / flaeche
+            kat = V.heizspiegel_kategorie(je_m2)
+            B.kennzahl("strom_m2", "WP-Strom je m² und Jahr", je_m2, "kWh", 0, symbol="mdi:home-lightning-bolt-outline",
+                       vergleich=f"{de(strom_jahr, 0)} kWh ({quelle_text}) · Heizspiegel: {kat}")
+            B.kpi["wp_strom_m2"] = je_m2
+            B.neu(
+                "heizspiegel", "hinweis" if kat in ("erhöht", "zu hoch") else "info",
+                f"Heizkosten-Vergleich: {kat}",
+                f"Die Wärmepumpe braucht {quelle_text} {de(strom_jahr, 0)} kWh Strom, das sind {de(je_m2, 0)} kWh je m². "
+                "Im Heizspiegel gilt für Einfamilienhäuser mit Wärmepumpe: bis 20 niedrig, bis 36 mittel, bis 82 erhöht.",
+                warum="Der Heizspiegel vergleicht Abrechnungen vieler Häuser aller Baujahre (Heizung und Warmwasser zusammen).",
+                quelle=V.HEIZSPIEGEL_QUELLE,
+                symbol="mdi:chart-box-outline",
+            )
+
+    if cop_saison is not None:
+        lage = "über" if cop_saison > V.JAZ_LUFT_HEIZKOERPER + 0.2 else "unter" if cop_saison < V.JAZ_LUFT_HEIZKOERPER - 0.2 else "etwa beim"
+        B.neu(
+            "jaz_vergleich", "info", f"Arbeitszahl {lage} Durchschnitt",
+            f"Seit 1. September Arbeitszahl {de(cop_saison, 2)} (Werte der Steuerung). Im Feldtest des Fraunhofer ISE erreichten "
+            f"Luft/Wasser-Wärmepumpen mit Heizkörpern im Mittel {de(V.JAZ_LUFT_HEIZKOERPER, 1)}, alle Luft/Wasser-Anlagen {de(V.JAZ_LUFT_MITTEL, 1)}.",
+            warum="Der Feldtest misst mit Wärmemengenzählern übers ganze Jahr; Winterwerte liegen naturgemäß darunter. "
+            "Werte der Steuerung sind geschätzt.",
+            quelle=V.JAZ_QUELLE,
+            symbol="mdi:chart-line-variant",
+        )
+
+    # --- Störung
+    if D.c("wp_fehler") and D.an(D.c("wp_fehler")):
+        text = D.zustand(D.c("wp_fehlertext")) if D.c("wp_fehlertext") else None
+        B.neu(
+            "stoerung", "alarm", "Wärmepumpe meldet eine Störung",
+            f"Fehlermeldung: {text}" if text and text.lower() not in ("no error", "kein fehler") else "Die Wärmepumpe meldet einen Fehler.",
+            tipp="Fehlercode im Display bzw. in der ISG-Weboberfläche ablesen, ggf. Fachbetrieb anrufen.",
+            symbol="mdi:alert",
+        )
+
+    # --- Zählersprünge der Steuerung
+    spruenge = D.meta.get("spruenge", {})
+    betroffen = [e for e in (D.c("wp_waerme_heizen"), D.c("wp_waerme_ww"), D.c("wp_strom_heizen"), D.c("wp_strom_ww")) if e and spruenge.get(e)]
+    if betroffen:
+        B.neu(
+            "zaehlerspruenge", "info", "Zählerstände der Wärmepumpe springen",
+            f"{sum(spruenge[e] for e in betroffen)} unplausible Sprünge in den Zählerständen ({aufzaehlung([D.name(e) for e in betroffen])}).",
+            warum="Die Steuerung liefert manchmal kurz falsche Werte (z. B. 0). Solche Stunden werden in der Analyse ausgelassen.",
+            symbol="mdi:chart-timeline-variant-shimmer",
+        )
+
+    # --- Zusammenfassung
+    lauf = []
+    if D.an(D.c("wp_fehler")):
+        lauf.append("Störung!")
+    elif D.an(D.c("wp_sperre")):
+        lauf.append("Sperrzeit")
+    elif D.an(D.c("abtauen")):
+        lauf.append("taut ab")
+    elif D.an(D.c("wp_ww_betrieb")):
+        lauf.append("macht Warmwasser")
+    elif D.an(D.c("verdichter")):
+        lauf.append("heizt")
+    else:
+        lauf.append("Pause")
+    vl, vl_soll = D.wert(D.c("hk_vorlauf_ist")), D.wert(D.c("hk_vorlauf_soll"))
+    if vl is not None:
+        lauf.append(f"Heizkreis {de(vl)} °C" + (f" (Soll {de(vl_soll)})" if vl_soll is not None else ""))
+    t_aussen = D.wert(D.c("aussentemp"))
+    if t_aussen is not None:
+        lauf.append(f"draußen {de(t_aussen)} °C")
+    if cop7 is not None:
+        lauf.append(f"Arbeitszahl 7 Tage {de(cop7, 1)}")
+    B.zusammenfassung = " · ".join(lauf)
+    return B

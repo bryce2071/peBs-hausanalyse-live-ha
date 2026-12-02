@@ -1,0 +1,271 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "peBs Hausanalyse Live",
+        "description": "Die Analyse sucht sich Zähler und Sensoren selbst aus den Energie-Einstellungen und typischen Namen. Danach lässt sich alles unter „Konfigurieren“ anpassen.",
+        "data": {
+          "wohnflaeche": "Beheizte Wohnfläche",
+          "personen": "Personen im Haushalt",
+          "baujahr": "Baujahr des Hauses"
+        },
+        "data_description": {
+          "wohnflaeche": "In m² – für Heizwärme und Heizspiegel je m².",
+          "personen": "Für den Vergleich mit dem Stromspiegel und für Wasch- und Spülgänge.",
+          "baujahr": "Zur Einordnung des Heizwärmebedarfs."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "peBs Hausanalyse Live ist schon eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "peBs Hausanalyse Live",
+        "description": "Was möchtest du einstellen?",
+        "menu_options": {
+          "haus": "Haus und Haushalt",
+          "waermepumpe": "Wärmepumpe",
+          "heizung": "Räume und Heizkörper",
+          "strom": "Strom, PV und Akku",
+          "mobilitaet": "Wallbox und E-Auto",
+          "geraete": "Haushaltsgeräte und Licht",
+          "messung": "Heizkörper-Messung",
+          "erkennen": "Leere Felder automatisch erkennen"
+        }
+      },
+      "erkennen": {
+        "title": "Leere Felder automatisch erkennen",
+        "description": "Sucht für alle leeren Felder passende Entitäten (Energie-Einstellungen, typische Namen). Bereits gesetzte Felder bleiben unverändert."
+      },
+      "haus": {
+        "title": "Haus und Haushalt",
+        "description": "Grunddaten für die Vergleiche mit ähnlichen Häusern und Haushalten.",
+        "data": {
+          "wohnflaeche": "Beheizte Wohnfläche",
+          "personen": "Personen im Haushalt",
+          "baujahr": "Baujahr des Hauses",
+          "gradtage": "Gradtage je Jahr",
+          "strompreis_entitaet": "Strompreis aus Entität",
+          "strompreis": "Strompreis",
+          "einspeiseverguetung_entitaet": "Einspeisevergütung aus Entität",
+          "einspeiseverguetung": "Einspeisevergütung",
+          "personen_entitaeten": "Personen für die Anwesenheit",
+          "wetter": "Wetter"
+        },
+        "data_description": {
+          "wohnflaeche": "In m² – für Heizwärme und Heizspiegel je m².",
+          "personen": "Für den Vergleich mit dem Stromspiegel und für Wasch- und Spülgänge.",
+          "baujahr": "Zur Einordnung des Heizwärmebedarfs.",
+          "gradtage": "0 = aus der eigenen Außentemperatur der letzten 12 Monate berechnen.",
+          "strompreis_entitaet": "z. B. input_number.strompreis_bezug (€/kWh).",
+          "strompreis": "Wird genutzt, wenn keine Entität gewählt ist.",
+          "einspeiseverguetung_entitaet": "z. B. input_number.strompreis_einspeisung (€/kWh).",
+          "einspeiseverguetung": "Wird genutzt, wenn keine Entität gewählt ist.",
+          "personen_entitaeten": "Für Hinweise wie „Licht an, obwohl niemand zu Hause ist“.",
+          "wetter": "Für die Vorhersage (z. B. kalte Tage für die Heizkörper-Messung)."
+        }
+      },
+      "waermepumpe": {
+        "title": "Wärmepumpe",
+        "description": "Zähler und Messwerte der Wärmepumpe. Leer lassen, was es nicht gibt.",
+        "data": {
+          "wp_luft": "Luft/Wasser-Wärmepumpe",
+          "wp_waerme_heizen": "Wärmemenge Heizen",
+          "wp_waerme_ww": "Wärmemenge Warmwasser",
+          "wp_strom_heizen": "Strom fürs Heizen laut Steuerung",
+          "wp_strom_ww": "Strom fürs Warmwasser laut Steuerung",
+          "wp_strom_messung": "Gemessener Stromzähler der Wärmepumpe",
+          "wp_leistung": "Leistung der Wärmepumpe",
+          "aussentemp": "Außentemperatur",
+          "hk_vorlauf_ist": "Heizkreis: Vorlauf ist",
+          "hk_vorlauf_soll": "Heizkreis: Vorlauf soll",
+          "wp_vorlauf": "Vorlauf an der Wärmepumpe",
+          "wp_ruecklauf": "Rücklauf an der Wärmepumpe",
+          "ww_temp": "Warmwasser-Temperatur",
+          "ww_soll": "Warmwasser-Soll",
+          "verdichter": "Verdichter läuft",
+          "abtauen": "Abtauen",
+          "wp_ww_betrieb": "Warmwasserbereitung aktiv",
+          "wp_sperre": "Sperrzeit des Netzbetreibers",
+          "wp_fehler": "Störung",
+          "wp_fehlertext": "Fehlertext",
+          "heizkurve": "Heizkurve (Steigung)"
+        },
+        "data_description": {
+          "wp_luft": "Aus = Sole/Wasser oder Wasser/Wasser (andere Vergleichswerte).",
+          "wp_waerme_heizen": "Zähler in kWh (z. B. von der ISG).",
+          "wp_waerme_ww": "Zähler in kWh.",
+          "wp_strom_heizen": "Zähler in kWh.",
+          "wp_strom_ww": "Zähler in kWh.",
+          "wp_strom_messung": "z. B. Shelly Pro 3EM – wird mit den Werten der Steuerung verglichen.",
+          "wp_leistung": "Aktuelle Leistung in W.",
+          "aussentemp": "Für Gradtage, wetterbereinigte Vergleiche und die Heizkurve.",
+          "hk_vorlauf_soll": "Für Heizkurve und Überhöhung.",
+          "verdichter": "Für Starts, Laufzeiten und Takten.",
+          "heizkurve": "Für Vorschläge und den Heizkurven-Test der Messung."
+        }
+      },
+      "heizung": {
+        "title": "Räume und Heizkörper",
+        "description": "Thermostate, Raumfühler, Raumregler und Fenster. Räume ergeben sich aus den Bereichen in Home Assistant.",
+        "data": {
+          "thermostate": "Heizkörper-Thermostate",
+          "raumfuehler": "Raumfühler",
+          "raumregler": "Raumregler",
+          "regler_schalter": "Schalter der Raumregler",
+          "fenster": "Fensterkontakte",
+          "heizkoerper_ohne": "Heizkörper ohne Thermostat"
+        },
+        "data_description": {
+          "thermostate": "Die Thermostate an den Heizkörpern (z. B. FRITZ!DECT 301).",
+          "raumfuehler": "Temperaturfühler im Raum – genauer als das Thermostat am Heizkörper.",
+          "raumregler": "z. B. Thermosmart – deren Zieltemperatur gilt als Soll des Raums.",
+          "regler_schalter": "Werden während der Heizkörper-Messung ausgeschaltet und danach wieder eingeschaltet.",
+          "heizkoerper_ohne": "Je Zeile ein Heizkörper, optional mit Etage und „aus“: z. B. „Kellerraum | KG“ oder „Flur im Keller | KG | aus“."
+        }
+      },
+      "strom": {
+        "title": "Strom, PV und Akku",
+        "description": "Leer gelassene Felder werden aus den Energie-Einstellungen von Home Assistant übernommen.",
+        "data": {
+          "netz_bezug": "Netzbezug (Zähler)",
+          "netz_einspeisung": "Einspeisung (Zähler)",
+          "netz_leistung": "Netzleistung jetzt",
+          "pv_energie": "PV-Erzeugung (Zähler)",
+          "pv_leistung": "PV-Leistung jetzt",
+          "pv_prognose_heute": "PV-Prognose heute",
+          "pv_prognose_morgen": "PV-Prognose morgen",
+          "wechselrichter_fehler": "Fehlermeldungen der Wechselrichter",
+          "akku_laden": "Akku geladen (Zähler)",
+          "akku_entladen": "Akku entladen (Zähler)",
+          "akku_soc": "Akku-Ladestand",
+          "akku_kapazitaet": "Akku-Kapazität"
+        },
+        "data_description": {
+          "pv_energie": "Je Wechselrichter einer – dann vergleicht die Analyse sie untereinander.",
+          "akku_kapazitaet": "In kWh."
+        }
+      },
+      "mobilitaet": {
+        "title": "Wallbox und E-Auto",
+        "description": "",
+        "data": {
+          "wallbox_energie": "Wallbox: geladene Energie (Zähler)",
+          "wallbox_leistung": "Wallbox: Ladeleistung",
+          "auto_name": "Name des Autos",
+          "auto_soc": "Ladestand des Autos",
+          "auto_km": "Kilometerstand",
+          "auto_ladegrenze": "Ladegrenze",
+          "auto_gesundheit": "Akku-Gesundheit",
+          "solaranteil": "Sonnenstrom-Anteil beim Laden",
+          "auto_referenz": "Vergleichsverbrauch"
+        },
+        "data_description": {
+          "auto_km": "Für den Verbrauch je 100 km.",
+          "solaranteil": "z. B. von evcc (30 Tage).",
+          "auto_referenz": "kWh/100 km im Sommer ohne Ladeverluste."
+        }
+      },
+      "geraete": {
+        "title": "Haushaltsgeräte und Licht",
+        "description": "Geräte mit Messsteckdose (Energie-Zähler) und die Lampen, deren Brenndauer ausgewertet wird.",
+        "data": {
+          "kuehlschrank": "Kühlschrank",
+          "waschmaschine": "Waschmaschine",
+          "trockner": "Wäschetrockner",
+          "geschirrspueler": "Geschirrspüler",
+          "weitere_geraete": "Weitere Geräte",
+          "lichter": "Lampen"
+        },
+        "data_description": {
+          "weitere_geraete": "Werden auf plötzlichen Mehrverbrauch überwacht.",
+          "lichter": "Keine Gruppen und kein Aquarium-Licht."
+        }
+      },
+      "messung": {
+        "title": "Heizkörper-Messung",
+        "description": "Einstellungen für die geführte Messung.",
+        "data": {
+          "messtemperatur": "Messtemperatur",
+          "messung_heizkurve": "Heizkurven-Test als letzte Runde",
+          "messung_heizkurve_automatisch": "Heizkurve im Test automatisch verstellen"
+        },
+        "data_description": {
+          "messtemperatur": "Alle Thermostate werden während der Messung darauf gehalten.",
+          "messung_heizkurve_automatisch": "Senkt die Steigung um 0,05 und stellt sie am Ende wieder zurück."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "stufe": {
+        "state": {
+          "ok": "Alles in Ordnung",
+          "info": "Zur Info",
+          "hinweis": "Verbesserung möglich",
+          "warnung": "Bitte prüfen",
+          "alarm": "Störung",
+          "inaktiv": "Nicht eingerichtet"
+        }
+      },
+      "phase": {
+        "state": {
+          "aus": "Nicht gestartet",
+          "vorbereitung": "Vorbereitung",
+          "runde": "Messung läuft",
+          "umbau": "Umbau nötig",
+          "fertig": "Fertig",
+          "abgebrochen": "Abgebrochen"
+        }
+      }
+    }
+  },
+  "selector": {
+    "aktion": {
+      "options": {
+        "starten": "Starten",
+        "weiter": "Weiter",
+        "zurueck": "Zurück",
+        "abbrechen": "Abbrechen"
+      }
+    }
+  },
+  "services": {
+    "analysieren": {
+      "name": "Jetzt analysieren",
+      "description": "Holt die Daten neu und analysiert sofort (sonst jede Stunde)."
+    },
+    "messung": {
+      "name": "Heizkörper-Messung steuern",
+      "description": "Startet die geführte Heizkörper-Messung, geht zum nächsten Schritt oder bricht sie ab (dann wird alles zurückgestellt).",
+      "fields": {
+        "aktion": {
+          "name": "Aktion",
+          "description": "starten, weiter, zurueck oder abbrechen."
+        }
+      }
+    },
+    "befund_ausblenden": {
+      "name": "Befund ausblenden",
+      "description": "Blendet einen Befund für einige Tage aus (0 Tage = wieder einblenden).",
+      "fields": {
+        "befund_id": {
+          "name": "Befund",
+          "description": "ID des Befunds, z. B. geraete.kuehlschrank_hoch."
+        },
+        "tage": {
+          "name": "Tage",
+          "description": "So lange bleibt er ausgeblendet."
+        }
+      }
+    },
+    "ergebnis": {
+      "name": "Ergebnis abrufen",
+      "description": "Liefert das komplette letzte Ergebnis als Antwort (für Automationen und Fehlersuche)."
+    }
+  }
+}

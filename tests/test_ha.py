@@ -1,0 +1,208 @@
+"""Einrichtung, Optionen, Datenaufbereitung, Ablauf und Entitäten mit Home-Assistant-Attrappen."""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import sys
+
+import ha_attrappe
+import hausdaten
+import pytest
+from pebs_hausanalyse import config_flow, datenquellen, koordinator, sensor
+from pebs_hausanalyse.analyse import messung
+from pebs_hausanalyse.const import ABSCHNITTE, FELDER, KENNZAHLEN
+
+UTC = dt.UTC
+
+
+def _hass_mit_haus() -> tuple[ha_attrappe.FakeHass, object]:
+    hass = ha_attrappe.FakeHass()
+    D = hausdaten.bauen()
+    for eid, z in D.zustaende.items():
+        hass.states.setzen(eid, z.zustand, dict(z.attr), z.geaendert)
+    return hass, D
+
+
+def test_alle_module_laden():
+    pfad = hausdaten.__file__.replace("tests/hausdaten.py", "custom_components/pebs_hausanalyse/__init__.py")
+    spec = importlib.util.spec_from_file_location("pebs_hausanalyse._init_test", pfad)
+    modul = importlib.util.module_from_spec(spec)
+    modul.__package__ = "pebs_hausanalyse"
+    sys.modules[spec.name] = modul
+    spec.loader.exec_module(modul)
+    assert modul.PLATFORMS
+    import pebs_hausanalyse.button  # noqa: F401
+    import pebs_hausanalyse.diagnostics  # noqa: F401
+    import pebs_hausanalyse.number  # noqa: F401
+
+
+async def test_einrichtung_erkennt_entitaeten():
+    hass = ha_attrappe.FakeHass()
+    for eid, attr in {
+        "sensor.wp_produced_heating": {"device_class": "energy"},
+        "sensor.wp_consumed_water_heating": {"device_class": "energy"},
+        "sensor.wp_outdoor_temperature": {"device_class": "temperature"},
+        "binary_sensor.wp_compressor": {},
+        "number.wp_heating_curve_rise_hk1": {},
+        "switch.wohnzimmer_ts_aktive_steuerung": {},
+        "climate.ts_wz": {"trv_setpoint": 22.0},
+        "weather.habohn": {},
+        "person.peter": {},
+        "person.emma": {},
+        "light.esstisch": {"friendly_name": "Esstisch"},
+        "light.gruppe": {"entity_id": ["light.a", "light.b"]},
+        "light.aqua_sunriser_1": {},
+        "binary_sensor.k9": {"device_class": "window"},
+        "sensor.evcc_fronius_wattpilot_vehicle_soc": {},
+    }.items():
+        hass.states.setzen(eid, "1", attr)
+    flow = config_flow.HausanalyseConfigFlow()
+    flow.hass = hass
+    form = await flow.async_step_user()
+    assert form["type"] == "form" and form["data_schema"].felder == ["wohnflaeche", "personen", "baujahr"]
+    erg = await flow.async_step_user({"wohnflaeche": 181, "personen": 4, "baujahr": 1993})
+    o = erg["options"]
+    assert o["wohnflaeche"] == 181 and o["personen"] == 4 and o["baujahr"] == 1993
+    assert o["wp_waerme_heizen"] == "sensor.wp_produced_heating"
+    assert o["wp_strom_ww"] == "sensor.wp_consumed_water_heating"
+    assert o["aussentemp"] == "sensor.wp_outdoor_temperature"
+    assert o["verdichter"] == "binary_sensor.wp_compressor"
+    assert o["heizkurve"] == "number.wp_heating_curve_rise_hk1"
+    assert o["regler_schalter"] == ["switch.wohnzimmer_ts_aktive_steuerung"]
+    assert o["raumregler"] == ["climate.ts_wz"]
+    assert o["lichter"] == ["light.esstisch"]
+    assert o["fenster"] == ["binary_sensor.k9"]
+    assert sorted(o["personen_entitaeten"]) == ["person.emma", "person.peter"]
+    assert o["auto_soc"] == "sensor.evcc_fronius_wattpilot_vehicle_soc"
+    assert o["messtemperatur"] == 21.0
+
+
+async def test_optionen_abschnitte():
+    eintrag = ha_attrappe.ConfigEntry(options={"wohnflaeche": 181.0, "thermostate": ["climate.h1"], "heizkoerper_ohne": "Bad"})
+    flow = config_flow.HausanalyseOptionsFlow()
+    flow.hass = ha_attrappe.FakeHass()
+    flow.config_entry = eintrag
+    menu = await flow.async_step_init()
+    assert menu["menu_options"] == [*ABSCHNITTE, "erkennen"]
+    form = await flow.async_step_heizung()
+    assert form["data_schema"].felder == [f.key for f in ABSCHNITTE["heizung"]]
+    erg = await flow.async_step_heizung({"thermostate": ["climate.h1", "climate.h2"], "heizkoerper_ohne": " Bad\nWC | EG "})
+    assert erg["data"]["thermostate"] == ["climate.h1", "climate.h2"]
+    assert erg["data"]["heizkoerper_ohne"] == "Bad\nWC | EG"
+    assert erg["data"]["raumfuehler"] == [] and erg["data"]["wohnflaeche"] == 181.0
+    erg = await flow.async_step_haus({"wohnflaeche": 181, "personen": 4.0})
+    assert erg["data"]["personen"] == 4 and isinstance(erg["data"]["personen"], int)
+    assert all(k in FELDER for k in erg["data"])
+
+
+def test_statistik_zeilen_und_spruenge():
+    t0 = dt.datetime(2026, 12, 1, 0, tzinfo=UTC)
+    roh = []
+    summe = 100.0
+    for i in range(8):
+        if i == 4:
+            wert = 0.0  # Steuerung meldet kurz 0
+        else:
+            summe += 1.5
+            wert = summe
+        roh.append({"start": (t0 + dt.timedelta(hours=i)).timestamp(), "sum": wert, "state": wert})
+    zeilen, spruenge = datenquellen.zeilen_aus_statistik(roh, "hour", ha_attrappe.ZEITZONE, t0 + dt.timedelta(hours=1))
+    assert len(zeilen) == 7  # die erste Stunde dient nur als Ausgangswert
+    assert [z.delta for z in zeilen[:3]] == [1.5, 1.5, 1.5]
+    # der Ausreißer zählt als Sprung, danach geht es mit dem alten Stand weiter (kein Verbrauch geht verloren)
+    assert zeilen[3].delta is None and zeilen[4].delta == pytest.approx(1.5) and spruenge == 1
+    # bleibt ein Zähler dauerhaft unten (Zählertausch), gilt nach 3 Stunden der neue Stand
+    roh2 = [{"start": (t0 + dt.timedelta(hours=i)).timestamp(), "sum": v} for i, v in enumerate([500, 501, 2, 3, 4, 5, 6])]
+    z2, n2 = datenquellen.zeilen_aus_statistik(roh2, "hour", ha_attrappe.ZEITZONE, t0)
+    assert [z.delta for z in z2] == [None, 1.0, None, None, None, 1.0, 1.0] and n2 == 3
+    assert zeilen[0].start.tzinfo is not None
+    roh_temp = [{"start": t0.timestamp(), "mean": 4.2, "min": 3.0, "max": 5.0}]
+    z, _ = datenquellen.zeilen_aus_statistik(roh_temp, "hour", ha_attrappe.ZEITZONE, t0)
+    assert z[0].mittel == 4.2 and z[0].delta is None
+
+
+async def test_ablauf_mit_messung(monkeypatch):
+    hass, D = _hass_mit_haus()
+    cache = {
+        "stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
+        "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {"sensor.wp_waerme_h": 3},
+    }
+
+    async def holen(*_a, **_k):
+        return cache
+
+    monkeypatch.setattr(datenquellen, "alles_holen", holen)
+    eintrag = ha_attrappe.ConfigEntry(options=dict(hausdaten.CFG))
+    a = koordinator.Hausanalyse(hass, eintrag)
+    await a.async_start()
+    erg = await a.async_analysieren("Test")
+    assert a.status["zustand"] == "ok", a.status
+    assert erg["status"] == "warnung"
+    ids = {b["id"] for b in erg["befunde"]}
+    assert "waermepumpe.zaehlerspruenge" in ids
+
+    # Entitäten
+    eintrag.runtime_data = a
+    status = sensor.StatusSensor(a)
+    assert status.native_value == "warnung"
+    attr = status.extra_state_attributes
+    assert attr["bereiche"] and attr["wichtigste"] and attr["zusammenfassung"]
+    wp = sensor.BereichSensor(a, "waermepumpe")
+    assert wp.native_value == "warnung" and wp.extra_state_attributes["kennzahlen"]
+    kz = sensor.KennzahlSensor(a, "cop_7_tage")
+    assert kz.native_value == pytest.approx(3.9, abs=0.2)
+    assert all(sensor.KennzahlSensor(a, k).native_value is None or isinstance(sensor.KennzahlSensor(a, k).native_value, float) for k in KENNZAHLEN)
+    m = sensor.MessungSensor(a)
+    assert m.native_value == "aus" and m.extra_state_attributes["knoepfe"] == ["starten"]
+
+    # Messung: starten → Vorbereitung, weiter → Runde 1 (Regler aus, Thermostate auf 21 °C)
+    await a.async_messung("starten")
+    assert a.zustand["messung"]["phase"] == "vorbereitung"
+    hass.services.aufrufe.clear()
+    await a.async_messung("weiter")
+    aufrufe = hass.services.aufrufe
+    assert ("switch", "turn_off", {"entity_id": "switch.ts_wz"}) in aufrufe
+    assert ("climate", "set_temperature", {"entity_id": "climate.h6", "temperature": 21.0}) in aufrufe
+    assert a.zustand["messung"]["phase"] == "runde"
+    assert sensor.MessungSensor(a).native_value == "runde"
+
+    # Live-Lauf: jemand stellt H6 zurück auf 28 °C → wird wieder auf 21 °C gesetzt
+    hass.states.daten["climate.h6"].attributes = {**hass.states.daten["climate.h6"].attributes, "temperature": 28.0}
+    hass.services.aufrufe.clear()
+    await a.async_analysieren("live", voll=False)
+    assert ("climate", "set_temperature", {"entity_id": "climate.h6", "temperature": 21.0}) in hass.services.aufrufe
+
+    # Abbrechen stellt alles zurück
+    hass.services.aufrufe.clear()
+    await a.async_messung("abbrechen")
+    aufrufe = hass.services.aufrufe
+    assert ("switch", "turn_on", {"entity_id": "switch.ts_wz"}) in aufrufe
+    assert ("climate", "set_temperature", {"entity_id": "climate.h6", "temperature": 28.0}) in aufrufe
+    assert ("number", "set_value", {"entity_id": "number.heizkurve", "value": 0.75}) in aufrufe
+    assert a.zustand["messung"]["phase"] == "abgebrochen"
+
+    # Befund ausblenden
+    await a.async_ausblenden("geraete.kuehlschrank_hoch", 7)
+    assert "geraete.kuehlschrank_hoch" not in {b["id"] for b in a.ergebnis["befunde"]}
+    await a.async_ausblenden("geraete.kuehlschrank_hoch", 0)
+    assert "geraete.kuehlschrank_hoch" in {b["id"] for b in a.ergebnis["befunde"]}
+
+
+async def test_messtemperatur_aendern(monkeypatch):
+    hass, D = _hass_mit_haus()
+
+    async def holen(*_a, **_k):
+        return {"stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
+                "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {}}
+
+    monkeypatch.setattr(datenquellen, "alles_holen", holen)
+    a = koordinator.Hausanalyse(hass, ha_attrappe.ConfigEntry(options=dict(hausdaten.CFG), entry_id="e2"))
+    await a.async_start()
+    await a.async_messung("starten")
+    await a.async_messtemperatur(20.5)
+    assert a.zustand["messung"]["messtemp"] == 20.5
+    hass.services.aufrufe.clear()
+    await a.async_messung("weiter")
+    assert ("climate", "set_temperature", {"entity_id": "climate.h1", "temperature": 20.5}) in hass.services.aufrufe
+    assert messung.ansicht(a._daten(), a.zustand["messung"])["messtemperatur"] == 20.5

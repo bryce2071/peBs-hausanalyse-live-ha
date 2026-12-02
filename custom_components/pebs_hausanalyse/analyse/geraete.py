@@ -1,0 +1,242 @@
+"""Haushaltsgeräte: Läufe von Waschmaschine, Trockner und Spülmaschine, Kühlschrank, weitere Geräte mit Messsteckdose."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from . import vergleich as V
+from .basis import Bereich, Daten, Zeile, aufzaehlung, de, mittel, prozent
+from .energie import GERAETE_NAMEN, preis, pv_ids
+
+KEY = "geraete"
+
+# Erkennung eines Laufs aus 5-Minuten-Werten: Schwelle je 5 min, erlaubte Pause, Mindestenergie
+LAUF = {
+    "waschmaschine": {"schwelle": 0.004, "pause_min": 20, "min_kwh": 0.15},
+    "trockner": {"schwelle": 0.01, "pause_min": 15, "min_kwh": 0.3},
+    "geschirrspueler": {"schwelle": 0.004, "pause_min": 50, "min_kwh": 0.25},
+}
+JE_WOCHE = {
+    "waschmaschine": lambda p: V.waschgaenge_jahr(p) / 52,
+    "trockner": lambda p: V.TROCKNER_JAHR / 52,
+    "geschirrspueler": lambda p: V.SPUELGAENGE_JAHR / 52,
+}
+QUELLEN = {"waschmaschine": V.WASCH_QUELLE, "trockner": V.TROCKNER_QUELLE, "geschirrspueler": V.SPUEL_QUELLE}
+
+
+def laeufe(zeilen: list[Zeile], schwelle: float, pause_min: float, min_kwh: float, schritt_min: int = 5) -> list[dict[str, Any]]:
+    """Zusammenhängende Läufe eines Geräts aus Verbrauchswerten je Zeitschritt."""
+    gefunden: list[dict[str, Any]] = []
+    aktuell: dict[str, Any] | None = None
+    schritt = dt.timedelta(minutes=schritt_min)
+    for z in zeilen:
+        if z.delta is None:
+            continue
+        if z.delta >= schwelle:
+            if aktuell and (z.start - aktuell["ende"]).total_seconds() <= pause_min * 60:
+                aktuell["ende"] = z.start + schritt
+                aktuell["kwh"] += z.delta
+            else:
+                if aktuell:
+                    gefunden.append(aktuell)
+                aktuell = {"start": z.start, "ende": z.start + schritt, "kwh": z.delta}
+        elif aktuell and z.start < aktuell["ende"] + dt.timedelta(minutes=pause_min):
+            aktuell["kwh"] += max(0.0, z.delta)
+    if aktuell:
+        gefunden.append(aktuell)
+    return [g for g in gefunden if g["kwh"] >= min_kwh]
+
+
+def _laeufe_geraet(D: Daten, art: str, eid: str, start: dt.datetime, ende: dt.datetime) -> list[dict[str, Any]]:
+    p = LAUF[art]
+    fuenf = D.fuenfzeilen(eid, start, ende)
+    if len(fuenf) >= 12 * 24:
+        return laeufe(fuenf, p["schwelle"], p["pause_min"], p["min_kwh"])
+    stunden = D.stundenzeilen(eid, start, ende)
+    return laeufe(stunden, p["schwelle"] * 6, 60, p["min_kwh"], schritt_min=60)
+
+
+def _sonnenstunden(D: Daten, start: dt.datetime, ende: dt.datetime) -> set[dt.datetime]:
+    sonnig: set[dt.datetime] = set()
+    je_stunde: dict[dt.datetime, float] = {}
+    for eid in pv_ids(D):
+        for z in D.stundenzeilen(eid, start, ende):
+            if z.delta is not None:
+                je_stunde[z.start] = je_stunde.get(z.start, 0.0) + z.delta
+    for zeit, kwh in je_stunde.items():
+        if kwh >= 1.0:
+            sonnig.add(zeit)
+    for z in D.stundenzeilen(D.c("netz_einspeisung"), start, ende):
+        if z.delta is not None and z.delta >= 0.1:
+            sonnig.add(z.start)
+    return sonnig
+
+
+def analysieren(D: Daten) -> Bereich:
+    B = Bereich(KEY, "Haushaltsgeräte", "mdi:washing-machine")
+    arten = {art: D.c(art) for art in ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler") if D.c(art)}
+    weitere = D.liste("weitere_geraete")
+    if not arten and not weitere:
+        B.aktiv = False
+        B.zusammenfassung = "Keine Geräte mit Messsteckdose eingerichtet."
+        return B
+    personen = int(D.c("personen", 4) or 4)
+    p_bezug = preis(D, "strompreis", 0.35)
+    heute_s = D.tagesbeginn(D.heute)
+    s7 = D.jetzt - dt.timedelta(days=7)
+    s14 = D.tagesbeginn(D.heute - dt.timedelta(days=14))
+    s35 = D.tagesbeginn(D.heute - dt.timedelta(days=35))
+    zusammenfassung = []
+    sonnig = _sonnenstunden(D, s14, heute_s)
+    sonnige_tage = 0
+    for i in range(1, 15):
+        tag_s = D.tagesbeginn(D.heute - dt.timedelta(days=i))
+        if sum(1 for z in sonnig if tag_s <= z < tag_s + dt.timedelta(days=1)) >= 4:
+            sonnige_tage += 1
+    ohne_sonne: list[str] = []
+
+    for art, eid in arten.items():
+        name = GERAETE_NAMEN[art]
+        if art == "kuehlschrank":
+            continue
+        laeufe_7 = _laeufe_geraet(D, art, eid, s7, D.jetzt)
+        laeufe_28 = _laeufe_geraet(D, art, eid, s35, heute_s - dt.timedelta(days=7))
+        anzahl = len(laeufe_7)
+        kwh_je = mittel(lauf["kwh"] for lauf in laeufe_7 + laeufe_28[-10:])
+        ref_woche = JE_WOCHE[art](personen)
+        B.kennzahl(art, f"{name}: Läufe 7 Tage", anzahl, "", 0, symbol={
+            "waschmaschine": "mdi:washing-machine", "trockner": "mdi:tumble-dryer", "geschirrspueler": "mdi:dishwasher"}[art],
+            vergleich=f"Ø {de(kwh_je, 2)} kWh je Lauf · ähnliche Haushalte ≈ {de(ref_woche, 1)}/Woche")
+        B.kpi[f"{art}_woche"] = float(anzahl)
+        laeuft = any(lauf["ende"] >= D.jetzt - dt.timedelta(minutes=10) for lauf in laeufe_7)
+        if laeuft:
+            zusammenfassung.append(f"{name} läuft")
+        if anzahl >= ref_woche * 1.6 and anzahl >= ref_woche + 3:
+            B.neu(
+                f"{art}_haeufig", "info", f"{name} läuft öfter als bei ähnlichen Haushalten",
+                f"{anzahl} Läufe in 7 Tagen – bei {personen} Personen üblich sind etwa {de(ref_woche, 1)}.",
+                warum="Halb volle Ladungen kosten fast so viel Strom und Wasser wie volle.",
+                tipp="Möglichst voll beladen; bei der Spülmaschine reicht oft das Eco-Programm einmal am Tag.",
+                quelle=QUELLEN[art],
+                symbol="mdi:counter",
+            )
+        if kwh_je is not None and len(laeufe_7 + laeufe_28) >= 3:
+            if art == "waschmaschine" and kwh_je > V.KWH_JE_WAESCHE[1]:
+                B.neu(
+                    "waschmaschine_energie", "hinweis", "Waschmaschine: viel Strom je Wäsche",
+                    f"Im Mittel {de(kwh_je, 2)} kWh je Waschgang – sparsame Maschinen brauchen im Eco-Programm rund 0,5 kWh.",
+                    warum="Der Strom geht fast nur ins Aufheizen: 60/90-°C-Wäschen und Kurzprogramme mit hoher Temperatur kosten viel.",
+                    tipp="Normal verschmutzte Wäsche mit 30–40 °C bzw. Eco 40–60 waschen.",
+                    quelle=V.WASCH_QUELLE, symbol="mdi:thermometer-water")
+            if art == "geschirrspueler" and kwh_je > V.KWH_JE_SPUELGANG[1]:
+                B.neu(
+                    "geschirrspueler_energie", "hinweis", "Spülmaschine: viel Strom je Spülgang",
+                    f"Im Mittel {de(kwh_je, 2)} kWh je Spülgang – im Eco-Programm sind 0,6–1,0 kWh üblich.",
+                    warum="Auto-, Intensiv- und Kurzprogramme heizen stärker auf.",
+                    tipp="Eco-Programm wählen – es dauert länger, braucht aber am wenigsten.",
+                    quelle=V.SPUEL_QUELLE, symbol="mdi:dishwasher-alert")
+            if art == "trockner" and kwh_je > V.KWH_JE_TROCKNUNG_WP[1] * 1.3:
+                B.neu(
+                    "trockner_energie", "hinweis", "Trockner: viel Strom je Trocknung",
+                    f"Im Mittel {de(kwh_je, 2)} kWh je Trocknung – Wärmepumpentrockner brauchen etwa {de(V.KWH_JE_TROCKNUNG_WP[0], 1)}–"
+                    f"{de(V.KWH_JE_TROCKNUNG_WP[1], 1)} kWh, Kondenstrockner um {de(V.KWH_JE_TROCKNUNG_KONDENS, 0)} kWh.",
+                    warum="Entweder ist es ein Kondens-/Ablufttrockner oder das Flusensieb/der Wärmetauscher ist zugesetzt.",
+                    tipp="Flusensieb und Wärmetauscher reinigen; Wäsche vorher gut schleudern (1.400 U/min).",
+                    quelle=V.TROCKNER_QUELLE, symbol="mdi:tumble-dryer-alert")
+        # Sonnenstrom genutzt?
+        gesamt = 0.0
+        mit_sonne = 0.0
+        for z in D.stundenzeilen(eid, s14, heute_s):
+            if z.delta:
+                gesamt += z.delta
+                if z.start in sonnig:
+                    mit_sonne += z.delta
+        if gesamt >= 2 and sonnige_tage >= 3 and mit_sonne / gesamt < 0.3:
+            ohne_sonne.append(f"{name} ({prozent(mit_sonne / gesamt)} mit Sonnenstrom)")
+
+    if ohne_sonne:
+        B.neu(
+            "ohne_sonne", "hinweis", "Geräte laufen meist ohne Sonnenstrom",
+            f"An {sonnige_tage} sonnigen Tagen der letzten zwei Wochen liefen trotzdem: {aufzaehlung(ohne_sonne)}.",
+            warum="Was mittags läuft, deckt die PV gratis; abends kommt der Strom aus dem Akku oder dem Netz.",
+            tipp="Startzeitvorwahl nutzen: abends befüllen, Start auf 11–12 Uhr stellen.",
+            symbol="mdi:weather-sunny-alert",
+        )
+
+    # --- Kühlschrank
+    kuehl = arten.get("kuehlschrank")
+    if kuehl:
+        tage7 = [w for _, w in D.tagesreihe(kuehl, 7) if w is not None]
+        tage_basis = [w for _, w in D.tagesreihe(kuehl, 28, bis=D.heute - dt.timedelta(days=8)) if w is not None]
+        tag7 = mittel(tage7)
+        basis = mittel(tage_basis)
+        if tag7 is not None:
+            jahr = tag7 * 365
+            B.kennzahl("kuehlschrank", "Kühlschrank je Tag", tag7, "kWh", 2, symbol="mdi:fridge-outline",
+                       vergleich=f"≈ {de(jahr, 0)} kWh/Jahr · effiziente Kühl-Gefrier-Kombi ≈ {de(V.KUEHL_EFFIZIENT, 0)}")
+            B.kpi["kuehlschrank_tag"] = tag7
+            if jahr > V.KUEHL_ALT:
+                ersparnis = (jahr - V.KUEHL_EFFIZIENT) * p_bezug
+                B.neu(
+                    "kuehlschrank_hoch", "hinweis", "Kühlschrank braucht sehr viel Strom",
+                    f"Hochgerechnet {de(jahr, 0)} kWh im Jahr. Eine effiziente Kühl-Gefrier-Kombination braucht rund "
+                    f"{de(V.KUEHL_EFFIZIENT, 0)} kWh, selbst ein Altgerät von 2002 bis etwa {de(V.KUEHL_ALT, 0)} kWh.",
+                    warum="Mögliche Gründe: altes Gerät, undichte Türdichtung (Blatt Papier einklemmen – lässt es sich leicht "
+                    "herausziehen, ist sie undicht), vereistes Gefrierfach, zu kalt eingestellt (7 °C bzw. −18 °C reichen), verdeckte "
+                    "Lüftungsgitter, warmer Aufstellort – oder an der Messsteckdose hängt noch ein zweites Gerät.",
+                    tipp=f"Gegenüber einem effizienten Gerät wären das rund {de(ersparnis, 0)} € im Jahr – ein Neugerät rechnet sich oft "
+                    "nach wenigen Jahren.",
+                    quelle=V.KUEHL_QUELLE,
+                    werte={"kwh_jahr": jahr},
+                    symbol="mdi:fridge-alert-outline",
+                )
+            if basis is not None and tag7 > basis * 1.2 and tag7 - basis >= 0.2:
+                B.neu(
+                    "kuehlschrank_mehr", "hinweis", "Kühlschrank braucht seit Kurzem mehr",
+                    f"In den letzten 7 Tagen {de(tag7, 2)} kWh am Tag, in den Wochen davor {de(basis, 2)} kWh "
+                    f"({prozent(tag7 / basis - 1, vorzeichen=True)}).",
+                    warum="Typisch: Tür öfter/länger offen oder nicht richtig zu, viel warmes Einkaufsgut, Eis im Gefrierfach, "
+                    "wärmerer Raum oder Thermostat verstellt.",
+                    tipp="Türdichtung und Einstellung prüfen, Gefrierfach abtauen.",
+                    symbol="mdi:fridge-alert",
+                )
+        letzte = D.fuenfzeilen(kuehl, D.jetzt - dt.timedelta(hours=6))
+        durchgehend = 0
+        for z in reversed(letzte):
+            if z.delta is not None and z.delta >= 0.0035:
+                durchgehend += 5
+            else:
+                break
+        if durchgehend >= 180:
+            B.neu(
+                "kuehlschrank_dauerlauf", "warnung" if durchgehend >= 360 else "hinweis", "Kühlschrank läuft ununterbrochen",
+                f"Der Kompressor läuft seit etwa {durchgehend // 60} Stunden ohne Pause.",
+                warum="Normal sind Pausen alle 20–60 Minuten. Dauerlauf heißt meist: Tür offen, Dichtung defekt, stark vereist oder Defekt.",
+                tipp="Tür und Dichtung prüfen. Läuft er weiter durch, Gerät abtauen bzw. Kundendienst.",
+                symbol="mdi:fridge-alert",
+            )
+
+    # --- Weitere Geräte: plötzlich mehr?
+    for eid in weitere:
+        jetzt7 = mittel(w for _, w in D.tagesreihe(eid, 7))
+        vorher = mittel(w for _, w in D.tagesreihe(eid, 28, bis=D.heute - dt.timedelta(days=8)))
+        if jetzt7 is None:
+            continue
+        B.kennzahl(f"weitere_{eid}", D.name(eid), jetzt7, "kWh/Tag", 2, symbol="mdi:power-socket-de",
+                   vergleich=f"vorher {de(vorher, 2)}" if vorher is not None else None)
+        if vorher is not None and jetzt7 > vorher * 1.3 and jetzt7 - vorher >= 0.3:
+            B.neu(
+                f"mehr_{eid}", "hinweis", f"{D.name(eid)} braucht mehr als sonst",
+                f"Zuletzt {de(jetzt7, 2)} kWh am Tag, in den Wochen davor {de(vorher, 2)} kWh.",
+                warum="Ein Gerät, das plötzlich mehr braucht, läuft länger, steht auf einer anderen Stufe oder hat ein Problem.",
+                symbol="mdi:trending-up",
+            )
+        elif vorher is not None and vorher >= 0.3 and jetzt7 < vorher * 0.3:
+            B.neu(
+                f"weniger_{eid}", "info", f"{D.name(eid)} braucht kaum noch Strom",
+                f"Zuletzt {de(jetzt7, 2)} kWh am Tag, vorher {de(vorher, 2)} kWh – ausgeschaltet oder saisonal?",
+                symbol="mdi:trending-down",
+            )
+    B.zusammenfassung = " · ".join(zusammenfassung) or "keine Großgeräte aktiv"
+    return B

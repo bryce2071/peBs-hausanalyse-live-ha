@@ -1,0 +1,24 @@
+{
+  "domain": "pebs_hausanalyse",
+  "name": "peBs Hausanalyse Live",
+  "after_dependencies": [
+    "energy",
+    "weather"
+  ],
+  "codeowners": [
+    "@bryce2071"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "recorder"
+  ],
+  "documentation": "https://github.com/bryce2071/peBs-hausanalyse-live-ha",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/bryce2071/peBs-hausanalyse-live-ha/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

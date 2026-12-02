@@ -152,15 +152,59 @@ class Dienste:
         self.registriert[(domain, dienst)] = funktion
 
 
+class Event:
+    """Wie homeassistant.core.Event – nur die Daten."""
+
+    def __init__(self, data: dict[str, Any] | None = None) -> None:
+        self.data = data or {}
+
+
+class Bus:
+    def __init__(self) -> None:
+        self.hoerer: list[tuple[str, Callable[..., Any]]] = []
+
+    def async_listen(self, ereignis: str, funktion: Callable[..., Any]) -> Callable[[], None]:
+        eintrag = (ereignis, funktion)
+        self.hoerer.append(eintrag)
+        return lambda: self.hoerer.remove(eintrag) if eintrag in self.hoerer else None
+
+
+ZUSTANDS_HOERER: list[tuple[list[str], Callable[..., Any]]] = []
+
+
+def async_track_state_change_event(hass: Any, ids: list[str], funktion: Callable[..., Any]) -> Callable[[], None]:
+    """Merkt sich, wer auf welche Entitäten hört – Tests lösen Ereignisse mit ``zustand_melden`` aus."""
+    eintrag = (list(ids), funktion)
+    ZUSTANDS_HOERER.append(eintrag)
+    return lambda: ZUSTANDS_HOERER.remove(eintrag) if eintrag in ZUSTANDS_HOERER else None
+
+
+def zustand_melden(hass: Any, eid: str, state: str) -> None:
+    """Zustand setzen und alle Hörer informieren (wie ein echtes state_changed)."""
+    hass.states.setzen(eid, state, (hass.states.get(eid).attributes if hass.states.get(eid) else {}))
+    for ids, funktion in list(ZUSTANDS_HOERER):
+        if eid in ids:
+            funktion(Event({"entity_id": eid, "new_state": hass.states.get(eid)}))
+
+
 class FakeHass:
     def __init__(self) -> None:
         self.states = Zustaende()
         self.services = Dienste(self)
         self.data: dict[str, Any] = {}
         self.config_entries = types.SimpleNamespace(async_entries=lambda domain: [])
+        self.bus = Bus()
+        self.aufgaben: list[Any] = []
 
     async def async_add_executor_job(self, funktion: Callable[..., Any], *args: Any) -> Any:
         return funktion(*args)
+
+    def async_create_task(self, coro: Any, name: str | None = None) -> Any:
+        import asyncio
+
+        aufgabe = asyncio.get_event_loop().create_task(coro)
+        self.aufgaben.append(aufgabe)
+        return aufgabe
 
 
 class ConfigEntryState(Enum):
@@ -304,7 +348,7 @@ def installieren() -> None:
            Coerce=_durchreichen, Range=_durchreichen, Invalid=Exception)
     _modul("homeassistant")
     _modul("homeassistant.core", HomeAssistant=FakeHass, callback=callback, ServiceCall=object, ServiceResponse=dict,
-           SupportsResponse=SupportsResponse)
+           SupportsResponse=SupportsResponse, Event=Event)
     _modul("homeassistant.exceptions", HomeAssistantError=HomeAssistantError, ServiceValidationError=ServiceValidationError)
     _modul("homeassistant.const", MATCH_ALL="*", Platform=Platform, UnitOfTemperature=UnitOfTemperature)
     _modul("homeassistant.util.dt", now=lambda: UHR.jetzt, utcnow=lambda: UHR.jetzt.astimezone(dt.UTC),
@@ -317,8 +361,9 @@ def installieren() -> None:
     _modul("homeassistant.helpers.device_registry", DeviceEntryType=DeviceEntryType, DeviceInfo=DeviceInfo,
            async_get=lambda hass: types.SimpleNamespace(async_get=lambda _id: getattr(hass, "geraete", {}).get(_id)))
     _modul("homeassistant.helpers.entity_registry",
-           async_get=lambda hass: types.SimpleNamespace(async_get=lambda _eid: getattr(hass, "registry", {}).get(_eid)),
-           async_entries_for_device=lambda reg, device_id: [])
+           async_get=lambda hass: types.SimpleNamespace(async_get=lambda _eid: getattr(hass, "registry", {}).get(_eid),
+                                                        entities=getattr(hass, "registry", {})),
+           async_entries_for_device=lambda reg, device_id: [], EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated")
     _modul("homeassistant.helpers.area_registry", async_get=lambda hass: types.SimpleNamespace(
         async_get_area=lambda _id: None, async_list_areas=lambda: []))
     _modul("homeassistant.helpers.floor_registry", async_get=lambda hass: types.SimpleNamespace(async_get_floor=lambda _id: None))
@@ -327,7 +372,8 @@ def installieren() -> None:
     _modul("homeassistant.helpers.dispatcher", async_dispatcher_send=lambda hass, signal: None,
            async_dispatcher_connect=lambda hass, signal, f: (lambda: None))
     _modul("homeassistant.helpers.event", async_call_later=lambda *a, **k: (lambda: None),
-           async_track_time_change=lambda *a, **k: (lambda: None), async_track_time_interval=lambda *a, **k: (lambda: None))
+           async_track_time_change=lambda *a, **k: (lambda: None), async_track_time_interval=lambda *a, **k: (lambda: None),
+           async_track_state_change_event=async_track_state_change_event)
     _modul("homeassistant.helpers.storage", Store=Store)
     _modul("homeassistant.helpers.entity_platform", AddConfigEntryEntitiesCallback=Any)
     _modul("homeassistant.components.recorder", get_instance=lambda hass: hass, history=types.SimpleNamespace(

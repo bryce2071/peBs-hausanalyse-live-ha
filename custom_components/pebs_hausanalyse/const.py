@@ -8,7 +8,7 @@ from typing import Any
 DOMAIN = "pebs_hausanalyse"
 NAME = "peBs Hausanalyse Live"
 GERAET = "Hausanalyse Live"
-VERSION = "1.0.3"
+VERSION = "1.1.0"
 REPO = "https://github.com/bryce2071/peBs-hausanalyse-live-ha"
 
 # Karte (wird von der Integration ausgeliefert und auf allen Dashboards geladen)
@@ -32,7 +32,7 @@ DIENST_ANALYSIEREN = "analysieren"
 DIENST_MESSUNG = "messung"
 DIENST_AUSBLENDEN = "befund_ausblenden"
 DIENST_ERGEBNIS = "ergebnis"
-MESSUNG_AKTIONEN = ("starten", "weiter", "zurueck", "abbrechen")
+MESSUNG_AKTIONEN = ("starten", "weiter", "neu_zuordnen", "rundgang", "beenden", "abbrechen")
 
 
 @dataclass(frozen=True)
@@ -130,9 +130,10 @@ ABSCHNITTE: dict[str, tuple[Feld, ...]] = {
         Feld("lichter", "entitaeten", ("light", "switch")),
     ),
     "messung": (
-        Feld("messtemperatur", "zahl", standard=21.0, min=17, max=24, schritt=0.5, einheit="°C"),
-        Feld("messung_heizkurve", "bool", standard=True),
-        Feld("messung_heizkurve_automatisch", "bool", standard=True),
+        Feld("messfuehler", "entitaeten", ("sensor",), TEMP),
+        Feld("test_raum", "text", standard="Wohnzimmer"),
+        Feld("test_heizkoerper", "text", standard=""),
+        Feld("test_temperatur", "zahl", standard=24.0, min=20, max=28, schritt=0.5, einheit="°C"),
     ),
 }
 

@@ -187,15 +187,18 @@
       },
       "messung": {
         "title": "Heizkörper-Messung",
-        "description": "Einstellungen für die geführte Messung.",
+        "description": "Geführte Messung mit Anlegefühlern (z. B. SONOFF SNZB-02LD): wie viel Wärme an jedem Heizkörper ankommt und ob ein Raum vom Flur-Heizkörper abhängt.",
         "data": {
-          "messtemperatur": "Messtemperatur",
-          "messung_heizkurve": "Heizkurven-Test als letzte Runde",
-          "messung_heizkurve_automatisch": "Heizkurve im Test automatisch verstellen"
+          "messfuehler": "Anlegefühler",
+          "test_raum": "Raum, der kalt bleibt (Flur-Test)",
+          "test_heizkoerper": "Heizkörper, der dafür zugedreht wird",
+          "test_temperatur": "Mess-Solltemperatur"
         },
         "data_description": {
-          "messtemperatur": "Alle Thermostate werden während der Messung darauf gehalten.",
-          "messung_heizkurve_automatisch": "Senkt die Steigung um 0,05 und stellt sie am Ende wieder zurück."
+          "messfuehler": "Fühler vom Modell SNZB-02LD findet die Integration selbst – hier nur andere Anlegefühler eintragen.",
+          "test_raum": "Seine Heizkörper werden beim Flur-Test gemessen (Vor- und Rücklauf).",
+          "test_heizkoerper": "Leer lassen = der Flur/Eingang aus „Heizkörper ohne Thermostat“.",
+          "test_temperatur": "Darauf stehen die Funk-Thermostate der gemessenen Heizkörper, damit die Ventile offen sind. Danach wird alles zurückgestellt."
         }
       }
     }
@@ -215,9 +218,11 @@
       "phase": {
         "state": {
           "aus": "Nicht gestartet",
-          "vorbereitung": "Vorbereitung",
-          "runde": "Messung läuft",
-          "umbau": "Umbau nötig",
+          "zuordnung": "Fühler zuordnen",
+          "bereit": "Bereit zum Messen",
+          "messen": "Messung läuft",
+          "warten": "Wartet auf dich",
+          "zwischenergebnis": "Runde fertig",
           "fertig": "Fertig",
           "abgebrochen": "Abgebrochen"
         }
@@ -229,7 +234,9 @@
       "options": {
         "starten": "Starten",
         "weiter": "Weiter",
-        "zurueck": "Zurück",
+        "neu_zuordnen": "Zuordnung neu",
+        "rundgang": "Rundgang starten",
+        "beenden": "Beenden",
         "abbrechen": "Abbrechen"
       }
     }
@@ -241,11 +248,11 @@
     },
     "messung": {
       "name": "Heizkörper-Messung steuern",
-      "description": "Startet die geführte Heizkörper-Messung, geht zum nächsten Schritt oder bricht sie ab (dann wird alles zurückgestellt).",
+      "description": "Startet die geführte Heizkörper-Messung, geht zum nächsten Schritt, ordnet die Fühler neu zu, beendet oder bricht sie ab (dann wird alles zurückgestellt).",
       "fields": {
         "aktion": {
           "name": "Aktion",
-          "description": "starten, weiter, zurueck oder abbrechen."
+          "description": "starten, weiter, neu_zuordnen, rundgang, beenden oder abbrechen."
         }
       }
     },

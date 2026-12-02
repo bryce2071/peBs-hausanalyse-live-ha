@@ -1,4 +1,4 @@
-"""Messtemperatur der Heizkörper-Messung (alle Thermostate werden während der Messung darauf gehalten)."""
+"""Mess-Solltemperatur der Heizkörper-Messung: darauf stehen die Thermostate der gemessenen Heizkörper (Ventile offen)."""
 
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 class Messtemperatur(NumberEntity):
     _attr_has_entity_name = True
-    _attr_name = "Messtemperatur"
+    _attr_name = "Mess-Solltemperatur"
     _attr_icon = "mdi:thermometer-check"
-    _attr_native_min_value = 17.0
-    _attr_native_max_value = 24.0
+    _attr_native_min_value = 20.0
+    _attr_native_max_value = 28.0
     _attr_native_step = 0.5
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_mode = NumberMode.BOX
@@ -34,7 +34,7 @@ class Messtemperatur(NumberEntity):
 
     @property
     def native_value(self) -> float:
-        return float(self.a.opt.get("messtemperatur") or 21.0)
+        return float(self.a.opt.get("test_temperatur") or 24.0)
 
     async def async_set_native_value(self, value: float) -> None:
         await self.a.async_messtemperatur(float(value))

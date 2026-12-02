@@ -16,7 +16,7 @@
  */
 
 (() => {
-  const VERSION = "1.0.3";
+  const VERSION = "1.1.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -36,8 +36,23 @@
   const KNOPF = {
     starten: ["Messung starten", "mdi:play"],
     weiter: ["Weiter", "mdi:skip-next"],
-    zurueck: ["Zurück", "mdi:undo"],
+    neu_zuordnen: ["Zuordnung neu", "mdi:restore"],
+    rundgang: ["Rundgang starten", "mdi:skip-next"],
+    beenden: ["Messung beenden", "mdi:flag-checkered"],
     abbrechen: ["Abbrechen", "mdi:stop"],
+  };
+  const RUECKFRAGE = {
+    abbrechen: "Messung wirklich abbrechen? Thermostate und Regler werden zurückgestellt.",
+    beenden: "Messung hier beenden? Das Ergebnis der bisherigen Runden bleibt.",
+  };
+
+  // Knopf aus der Ansicht: neues Format {aktion, text, icon, art} oder alter Text-Schlüssel
+  const knopfDaten = (k) => {
+    if (k && typeof k === "object") {
+      return { aktion: k.aktion, text: k.text || (KNOPF[k.aktion] || [k.aktion])[0], icon: k.icon || (KNOPF[k.aktion] || [0, "mdi:circle"])[1], art: k.art || "" };
+    }
+    const [text, icon] = KNOPF[k] || [k, "mdi:circle"];
+    return { aktion: k, text, icon, art: k === "weiter" || k === "starten" ? "haupt" : k === "abbrechen" ? "gefahr" : "" };
   };
   const URTEIL_FARBE = { ok: FARBE.ok, hinweis: FARBE.hinweis, warnung: FARBE.warnung, info: FARBE.info };
 
@@ -153,6 +168,9 @@
     .knoepfe button.haupt { background: var(--primary-color); color: var(--text-primary-color, #fff); }
     .knoepfe button.gefahr { border-color: var(--error-color, #db4437); color: var(--error-color, #db4437); }
     .meldung { font-size: 0.85em; color: var(--secondary-text-color); }
+    details.hilfe { margin: 6px 0; }
+    details.hilfe > summary { cursor: pointer; color: var(--primary-color); font-size: 0.9em; padding: 4px 0; list-style: none; }
+    table.punkte td:first-child { width: 60%; }
     .leer { color: var(--secondary-text-color); padding: 8px 2px; }
   `;
 
@@ -188,6 +206,8 @@
       const teile = [STATUS, MESSUNG];
       const s = hass.states[STATUS];
       for (const b of (s && s.attributes.bereiche) || []) teile.push(b.entity_id);
+      const m = hass.states[MESSUNG];
+      for (const p of (m && m.attributes.messpunkte) || []) if (p.fuehler) teile.push(p.fuehler);
       const schluessel = teile.map((e) => (hass.states[e] ? hass.states[e].last_updated : "-")).join("|");
       if (schluessel !== this._schluessel) {
         this._schluessel = schluessel;
@@ -308,25 +328,41 @@
       const s = this._zustand(MESSUNG);
       if (!s) return "";
       const v = s.attributes || {};
-      const offen = this._istOffen("messung", s.state === "runde" || s.state === "umbau" || s.state === "vorbereitung" || !!this._cfg.nur_messung);
+      const offen = this._istOffen("messung", ["zuordnung", "bereit", "messen", "warten", "zwischenergebnis"].includes(s.state) || !!this._cfg.nur_messung);
       let html = `<details class="bereich messung"${offen ? " open" : ""} data-k="messung"><summary>`
         + `<ha-icon icon="mdi:clipboard-pulse-outline" style="color:var(--primary-color)"></ha-icon>`
         + `<span class="mitte"><span class="name">${esc(v.titel || "Heizkörper-Messung")}</span>`
-        + `<span class="unter">${esc(v.runde && v.runden_gesamt ? `Runde ${v.runde} von ${v.runden_gesamt}` : "geführte Messung mit den Thermostaten")}</span></span>`
+        + `<span class="unter">${esc(v.runde && v.runden_gesamt ? `Runde ${v.runde} von ${v.runden_gesamt}` : "geführte Messung mit Anlegefühlern")}</span></span>`
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
       if (typeof v.fortschritt === "number") {
         html += `<div class="balken"><div style="width:${Math.round(v.fortschritt * 100)}%"></div></div>`;
       }
-      html += `<div class="anleitung" data-markdown="1"></div>`;
-      const knoepfe = v.knoepfe || [];
-      if (knoepfe.length) {
-        html += `<div class="knoepfe">`;
-        for (const k of knoepfe) {
-          const [text, icon] = KNOPF[k] || [k, "mdi:circle"];
-          const klasse = k === "weiter" || k === "starten" ? "haupt" : k === "abbrechen" ? "gefahr" : "";
-          html += `<button class="${klasse}" data-aktion="messung" data-wert="${esc(k)}"><ha-icon icon="${icon}"></ha-icon>${esc(text)}</button>`;
+      const knoepfe = (v.knoepfe || []).map(knopfDaten);
+      const knopfHtml = () => {
+        if (!knoepfe.length) return "";
+        let k = `<div class="knoepfe">`;
+        for (const b of knoepfe) {
+          k += `<button class="${esc(b.art)}" data-aktion="messung" data-wert="${esc(b.aktion)}"><ha-icon icon="${esc(b.icon)}"></ha-icon>${esc(b.text)}</button>`;
         }
-        html += `</div>`;
+        return `${k}</div>`;
+      };
+      html += knopfHtml();
+      html += `<div class="anleitung" data-markdown="anleitung"></div>`;
+      const punkte = v.messpunkte || [];
+      if (punkte.length) {
+        html += `<table class="punkte"><tr><th>Messstelle</th><th>Fühler jetzt</th></tr>`;
+        for (const p of punkte) {
+          const st = p.fuehler ? this._zustand(p.fuehler) : null;
+          const wert = st && !Number.isNaN(parseFloat(st.state)) ? `${parseFloat(st.state).toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C` : "–";
+          const name = st ? (st.attributes.friendly_name || p.fuehler) : "";
+          html += `<tr><td>${p.fuehler ? "✅" : "⬜"} ${esc(p.text)}</td><td>${p.fuehler ? `<b>${esc(wert)}</b><br><small>${esc(name)}</small>` : "<small>noch offen</small>"}</td></tr>`;
+        }
+        html += `</table>`;
+      }
+      if (v.hilfe) {
+        const hilfeOffen = this._istOffen("hilfe", false);
+        html += `<details class="hilfe" data-k="hilfe"${hilfeOffen ? " open" : ""}><summary>Anleitung: koppeln und anbringen</summary>`
+          + `<div class="anleitung" data-markdown="hilfe"></div></details>`;
       }
       if (v.meldung) html += `<div class="meldung">${esc(v.meldung)}</div>`;
       const erg = v.ergebnisse || [];
@@ -363,25 +399,29 @@
           } else if (aktion === "messung") {
             const wert = el.dataset.wert;
             // eslint-disable-next-line no-alert
-            if (wert === "abbrechen" && !confirm("Messung wirklich abbrechen? Alle Einstellungen werden zurückgestellt.")) return;
+            if (RUECKFRAGE[wert] && !confirm(RUECKFRAGE[wert])) return;
             el.disabled = true;
             await this._dienst("messung", { aktion: wert });
             el.disabled = false;
           }
         });
       });
-      const ziel = root.querySelector(".anleitung[data-markdown]");
-      if (ziel) {
+      const ziele = root.querySelectorAll(".anleitung[data-markdown]");
+      if (ziele.length) {
         const s = this._zustand(MESSUNG);
-        const text = (s && s.attributes && s.attributes.anleitung) || "";
-        if (await markdownBereit()) {
-          const md = document.createElement("ha-markdown");
-          md.breaks = true;
-          md.content = text;
-          ziel.replaceChildren(md);
-        } else {
-          ziel.innerHTML = miniMarkdown(text);
-        }
+        const attr = (s && s.attributes) || {};
+        const bereit = await markdownBereit();
+        ziele.forEach((ziel) => {
+          const text = attr[ziel.dataset.markdown] || "";
+          if (bereit) {
+            const md = document.createElement("ha-markdown");
+            md.breaks = true;
+            md.content = text;
+            ziel.replaceChildren(md);
+          } else {
+            ziel.innerHTML = miniMarkdown(text);
+          }
+        });
       }
     }
   }

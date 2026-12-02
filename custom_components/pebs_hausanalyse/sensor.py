@@ -15,13 +15,14 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .analyse import messung
 from .analyse.basis import RANG, STUFEN
 from .analyse.motor import BEREICHE, NAMEN
 from .const import DOMAIN, KENNZAHLEN, SIGNAL_NEU, VERSION
 from .koordinator import Hausanalyse
 
 STUFEN_OPTIONEN = [*STUFEN, "inaktiv"]
-PHASEN = ["aus", "vorbereitung", "runde", "umbau", "fertig", "abgebrochen"]
+PHASEN = list(messung.PHASEN)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:

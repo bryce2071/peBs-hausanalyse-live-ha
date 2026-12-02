@@ -11,7 +11,9 @@ messung:
           options:
             - starten
             - weiter
-            - zurueck
+            - neu_zuordnen
+            - rundgang
+            - beenden
             - abbrechen
 
 befund_ausblenden:

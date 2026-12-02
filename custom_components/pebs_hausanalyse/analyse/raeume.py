@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+from . import messung
 from . import vergleich as V
 from .basis import (
     Bereich,
@@ -62,12 +63,9 @@ def raum_ist(D: Daten, r: dict[str, Any]) -> tuple[float | None, bool]:
 
 
 def raum_soll(D: Daten, r: dict[str, Any]) -> float | None:
-    messung = D.messung or {}
-    if messung.get("phase") == "runde":
-        # Während der Heizkörper-Messung gilt die Messtemperatur (Regler sind pausiert)
-        t = zahl(messung.get("messtemp")) or zahl(D.c("messtemperatur"))
-        if t is not None:
-            return t
+    if r.get("name") and any(r["name"] == raum for raum in messung.raeume_im_test(D)):
+        # Während der Heizkörper-Messung stehen die Thermostate dieses Raums auf der Mess-Solltemperatur (Regler pausiert)
+        return messung.testtemp(D, messung.gueltig(D.messung))
     if r["regler"]:
         w = zahl(D.attr(r["regler"], "temperature"))
         if w is not None and D.zustand(r["regler"]) not in ("off",):
@@ -354,12 +352,12 @@ def analysieren(D: Daten) -> Bereich:
                 symbol="mdi:home-thermometer-outline",
             )
 
-    phase = (D.messung or {}).get("phase") or "aus"
+    phase = messung.gueltig(D.messung)["phase"]
     if phase in ("aus", "abgebrochen"):
         B.neu(
             "messung_empfohlen", "info", "Heizkörper-Messung noch nicht gemacht",
-            "Mit den Thermostaten lässt sich in drei Runden messen, welche Heizkörper genug Wärme bekommen und wie weit die "
-            "Heizkurve runter kann.",
+            "Mit Anlegefühlern an Vor- und Rücklauf lässt sich messen, wie viel Wärme an jedem Heizkörper ankommt – und ob ein "
+            "Raum (z. B. das Wohnzimmer) vom Flur-Heizkörper abhängt.",
             tipp="Im Bereich „Heizkörper-Messung“ auf „Messung starten“ tippen – die Anleitung führt Schritt für Schritt.",
             symbol="mdi:clipboard-play-outline",
         )

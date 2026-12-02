@@ -156,13 +156,19 @@
       },
       "messung": {
         "title": "Radiator measurement",
-        "description": "",
+        "description": "Guided measurement with pipe probes (e.g. SONOFF SNZB-02LD): how much heat reaches each radiator and whether a room depends on the hallway radiator.",
         "data": {
-          "messtemperatur": "Measuring temperature",
-          "messung_heizkurve": "Heating curve test as last round",
-          "messung_heizkurve_automatisch": "Change heating curve automatically"
+          "messfuehler": "Pipe probes",
+          "test_raum": "Room that stays cold (hallway test)",
+          "test_heizkoerper": "Radiator that is closed for the test",
+          "test_temperatur": "Measurement set temperature"
         },
-        "data_description": {}
+        "data_description": {
+          "messfuehler": "SNZB-02LD probes are found automatically – only add other probes here.",
+          "test_raum": "Its radiators are measured during the hallway test (flow and return).",
+          "test_heizkoerper": "Empty = the hallway/entrance from 'radiators without thermostat'.",
+          "test_temperatur": "Smart thermostats of measured radiators are held at this value so the valves stay open; restored afterwards."
+        }
       }
     }
   },
@@ -181,9 +187,11 @@
       "phase": {
         "state": {
           "aus": "Not started",
-          "vorbereitung": "Preparation",
-          "runde": "Measuring",
-          "umbau": "Rebuild needed",
+          "zuordnung": "Assign probes",
+          "bereit": "Ready to measure",
+          "messen": "Measuring",
+          "warten": "Waiting for you",
+          "zwischenergebnis": "Round finished",
           "fertig": "Done",
           "abgebrochen": "Cancelled"
         }
@@ -195,7 +203,9 @@
       "options": {
         "starten": "Start",
         "weiter": "Next",
-        "zurueck": "Back",
+        "neu_zuordnen": "Reassign probes",
+        "rundgang": "Start tour",
+        "beenden": "Finish",
         "abbrechen": "Cancel"
       }
     }
@@ -207,11 +217,11 @@
     },
     "messung": {
       "name": "Control radiator measurement",
-      "description": "Start, advance or cancel the guided radiator measurement.",
+      "description": "Start, advance, reassign probes, finish or cancel the guided radiator measurement.",
       "fields": {
         "aktion": {
           "name": "Action",
-          "description": "starten, weiter, zurueck or abbrechen."
+          "description": "starten, weiter, neu_zuordnen, rundgang, beenden or abbrechen."
         }
       }
     },

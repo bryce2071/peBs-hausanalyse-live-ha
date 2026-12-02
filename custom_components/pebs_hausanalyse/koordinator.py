@@ -8,12 +8,14 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
+    async_track_state_change_event,
     async_track_time_change,
     async_track_time_interval,
 )
@@ -54,6 +56,8 @@ class Hausanalyse:
         self.letzte_meldung: str | None = None
         self._sperre = asyncio.Lock()
         self._abmelden: list[Any] = []
+        self._fuehler_ids: frozenset[str] = frozenset()
+        self._fuehler_ab: Any = None
 
     # ------------------------------------------------------------------ Start und Stopp
 
@@ -72,10 +76,14 @@ class Hausanalyse:
         gespeichert = await self.speicher.async_load()
         if isinstance(gespeichert, dict):
             self.zustand.update(gespeichert)
-        if not isinstance(self.zustand.get("messung"), dict):
-            self.zustand["messung"] = messung.neu()
-        if self.zustand.get("messtemperatur"):
-            self.opt["messtemperatur"] = self.zustand["messtemperatur"]
+        self.zustand["messung"] = messung.gueltig(self.zustand.get("messung"))
+        if self.zustand.get("test_temperatur"):
+            self.opt["test_temperatur"] = self.zustand["test_temperatur"]
+        self.daten.setdefault("fuehler", datenquellen.fuehler_suchen(self.hass, self.opt))
+        ereignis = getattr(er, "EVENT_ENTITY_REGISTRY_UPDATED", None)
+        if ereignis:
+            self._abmelden.append(self.hass.bus.async_listen(ereignis, self._registry_geaendert))
+        self._fuehler_abo()
         self._abmelden.append(
             async_track_time_change(self.hass, self._stuendlich, minute=ANALYSE_MINUTE, second=0)
         )
@@ -89,6 +97,52 @@ class Hausanalyse:
         for abmelden in self._abmelden:
             abmelden()
         self._abmelden.clear()
+        if self._fuehler_ab:
+            self._fuehler_ab()
+            self._fuehler_ab = None
+
+    # ------------------------------------------------------------------ Anlegefühler beim Zuordnen live beobachten
+
+    @callback
+    def _fuehler_abo(self) -> None:
+        """Beim Zuordnen auf alle Anlegefühler hören – der angewärmte wird sofort erkannt."""
+        z = self.zustand.get("messung") or {}
+        soll = frozenset(self.daten.get("fuehler") or []) if z.get("phase") == "zuordnung" else frozenset()
+        if soll == self._fuehler_ids:
+            return
+        if self._fuehler_ab:
+            self._fuehler_ab()
+            self._fuehler_ab = None
+        self._fuehler_ids = soll
+        if soll:
+            self._fuehler_ab = async_track_state_change_event(self.hass, list(soll), self._fuehler_geaendert)
+
+    @callback
+    def _fuehler_geaendert(self, event: Event) -> None:
+        neu = event.data.get("new_state")
+        if neu is None:
+            return
+        try:
+            wert = float(neu.state)
+        except (TypeError, ValueError):
+            return
+        z, meldung = messung.fuehler_wert(self.zustand.get("messung") or messung.neu(), neu.entity_id, wert, dt_util.now().isoformat())
+        self.zustand["messung"] = z
+        if meldung:
+            self.letzte_meldung = meldung
+            self._speichern()
+            self._fuehler_abo()
+            self.hass.async_create_task(self.async_analysieren("Fühler erkannt", voll=False))
+
+    @callback
+    def _registry_geaendert(self, event: Event) -> None:
+        """Neu gekoppelte Fühler sofort mitnehmen (sonst erst beim nächsten Lauf)."""
+        if event.data.get("action") not in ("create", "update"):
+            return
+        fuehler = datenquellen.fuehler_suchen(self.hass, self.opt)
+        if fuehler != self.daten.get("fuehler"):
+            self.daten["fuehler"] = fuehler
+            self._fuehler_abo()
 
     async def _erster_lauf(self, _now: Any = None) -> None:
         await self.async_analysieren("Start", voll=True)
@@ -97,16 +151,19 @@ class Hausanalyse:
         await self.async_analysieren("stündlich", voll=True)
 
     async def _live(self, _now: Any = None) -> None:
-        if not self.daten:
+        if not self.daten.get("stunden"):
             return
+        self.daten["fuehler"] = datenquellen.fuehler_suchen(self.hass, self.opt)
+        self._fuehler_abo()
         await self.async_analysieren("live", voll=False)
 
     # ------------------------------------------------------------------ Analyse
 
     def _daten(self) -> Daten:
         c = self.daten
-        ids = datenquellen.zustands_ids(self.opt, c.get("geschwister", {}))
-        meta = {"spruenge": c.get("spruenge", {}), "ausgeblendet": dict(self.zustand.get("ausgeblendet") or {})}
+        ids = datenquellen.zustands_ids(self.opt, c.get("geschwister", {}), c.get("fuehler"))
+        meta = {"spruenge": c.get("spruenge", {}), "ausgeblendet": dict(self.zustand.get("ausgeblendet") or {}),
+                "fuehler": list(c.get("fuehler") or [])}
         return Daten(
             jetzt=dt_util.now(),
             cfg=dict(self.opt),
@@ -127,8 +184,9 @@ class Hausanalyse:
         async with self._sperre:
             start = dt_util.utcnow()
             try:
-                if voll or not self.daten:
+                if voll or not self.daten.get("stunden"):
                     self.daten = await datenquellen.alles_holen(self.hass, self.opt, self.zustand.get("messung"))
+                    self._fuehler_abo()
                 D = self._daten()
                 # Messung: stündlich Zwischenergebnis/Weiterschalten, alle 5 Minuten Solltemperaturen halten
                 z = self.zustand.get("messung") or messung.neu()
@@ -173,8 +231,9 @@ class Hausanalyse:
     # ------------------------------------------------------------------ Messung
 
     async def async_messung(self, aktion: str) -> str:
-        if not self.daten:
+        if not self.daten.get("stunden"):
             self.daten = await datenquellen.alles_holen(self.hass, self.opt, self.zustand.get("messung"))
+        self.daten["fuehler"] = datenquellen.fuehler_suchen(self.hass, self.opt)
         D = self._daten()
         z = self.zustand.get("messung") or messung.neu()
         neu_z, aktionen, meldung = await self.hass.async_add_executor_job(messung.schritt, D, z, aktion)
@@ -182,17 +241,19 @@ class Hausanalyse:
         self.zustand["messung"] = neu_z
         self.letzte_meldung = meldung
         self._speichern()
-        await self.async_analysieren(f"Messung {aktion}", voll=aktion in ("weiter", "starten"))
+        self._fuehler_abo()
+        await self.async_analysieren(f"Messung {aktion}", voll=False)
         return meldung
 
     async def async_messtemperatur(self, wert: float) -> None:
-        self.opt["messtemperatur"] = wert
+        """Mess-Solltemperatur: darauf stehen die Thermostate der gemessenen Heizkörper (Ventile offen)."""
+        self.opt["test_temperatur"] = wert
         z = self.zustand.get("messung") or messung.neu()
-        if z.get("phase") in ("vorbereitung", "runde", "umbau"):
-            z["messtemp"] = wert
-        self.zustand["messtemperatur"] = wert
+        if z.get("phase") in messung.LAUFEND:
+            z["testtemp"] = wert
+        self.zustand["test_temperatur"] = wert
         self._speichern()
-        await self.async_analysieren("Messtemperatur", voll=False)
+        await self.async_analysieren("Mess-Solltemperatur", voll=False)
 
     async def _aktionen(self, aktionen: list[dict[str, Any]], z: dict[str, Any]) -> None:
         for a in aktionen:
@@ -211,6 +272,8 @@ class Hausanalyse:
         domain = eid.split(".", 1)[0]
         if a["art"] == "solltemp":
             await self.hass.services.async_call("climate", "set_temperature", {"entity_id": eid, "temperature": a["wert"]}, blocking=True)
+        elif a["art"] == "aus":
+            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": eid, "hvac_mode": "off"}, blocking=True)
         elif a["art"] == "schalter":
             dienst = "turn_on" if a["an"] else "turn_off"
             await self.hass.services.async_call(domain if domain in ("switch", "input_boolean") else "homeassistant", dienst,

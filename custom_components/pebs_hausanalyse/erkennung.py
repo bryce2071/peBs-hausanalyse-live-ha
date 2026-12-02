@@ -35,6 +35,7 @@ ZAEHLER_PLATTFORMEN = {"shelly", "tasmota", "esphome", "mqtt", "zha", "tuya", "t
                        "meross_lan", "sonoff", "homewizard", "smartthings", "matter"}
 WP_NAME = re.compile(r"(\bwp\b|wärmepumpe|waermepumpe|warmepumpe)")
 RAUM_MIN, RAUM_MAX = 5.0, 32.0
+ANLEGEFUEHLER = ("SNZB-02LD",)
 
 
 def _energie_vorschlaege(prefs: dict[str, Any] | None) -> dict[str, Any]:
@@ -111,6 +112,13 @@ async def vorschlaege(hass: HomeAssistant) -> dict[str, Any]:
             return getattr(geraet, "area_id", None)
         return None
 
+    def anlegefuehler(eintrag: Any) -> bool:
+        if eintrag is None or not getattr(eintrag, "device_id", None):
+            return False
+        geraet = dreg.async_get(eintrag.device_id)
+        modell = f"{getattr(geraet, 'model', '') or ''} {getattr(geraet, 'model_id', '') or ''}".upper()
+        return any(m in modell for m in ANLEGEFUEHLER)
+
     def zahl(wert: Any) -> float | None:
         try:
             return float(wert)
@@ -164,7 +172,9 @@ async def vorschlaege(hass: HomeAssistant) -> dict[str, Any]:
             if not a.get("entity_id") and not any(w in name for w in KEINE_LAMPE):
                 anhaengen("lichter", eid)
         elif domain == "sensor":
-            if eid.endswith("_produced_heating") and "today" not in eid:
+            if klasse == "temperature" and anlegefuehler(eintrag):
+                anhaengen("messfuehler", eid)  # Anlegefühler für die Heizkörper-Messung – kein Raumfühler
+            elif eid.endswith("_produced_heating") and "today" not in eid:
                 setzen("wp_waerme_heizen", eid)
             elif eid.endswith("_produced_water_heating"):
                 setzen("wp_waerme_ww", eid)

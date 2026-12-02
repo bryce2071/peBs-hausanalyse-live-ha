@@ -35,7 +35,10 @@ MESSWERT_LISTEN = ("pv_leistung",)
 # Zähler mit anderer Größenordnung als kWh: Sprunggrenze je Stunde/Tag entsprechend weiter (Kilometerstand)
 GRENZ_FAKTOR = {"auto_km": 10.0}
 TAGESWERTE = ("aussentemp", "wp_waerme_heizen", "wp_waerme_ww", "wp_strom_heizen", "wp_strom_ww", "wp_strom_messung")
-FUENF = ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "hk_vorlauf_soll", "wp_vorlauf", "wp_ruecklauf")
+FUENF = ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "hk_vorlauf_soll", "hk_vorlauf_ist", "wp_vorlauf",
+         "wp_ruecklauf")
+# Anlegefühler für die Heizkörper-Messung, die die Integration selbst findet (Gerätemodell)
+FUEHLER_MODELLE = ("SNZB-02LD",)
 VERLAUF_WP = ("verdichter", "abtauen", "wp_ww_betrieb", "wp_sperre")
 
 
@@ -160,6 +163,23 @@ async def verlauf(hass: HomeAssistant, ids: list[str], start: dt.datetime, ende:
     return ergebnis
 
 
+def fuehler_suchen(hass: HomeAssistant, opt: dict[str, Any]) -> list[str]:
+    """Anlegefühler: die in der Einstellung gewählten und alle Temperatursensoren von Geräten des Modells SNZB-02LD."""
+    ids = [e for e in _listen(opt, ("messfuehler",))]
+    ereg = er.async_get(hass)
+    dreg = dr.async_get(hass)
+    for eintrag in list(getattr(ereg, "entities", {}).values()):
+        if eintrag.domain != "sensor" or eintrag.disabled_by or not eintrag.device_id:
+            continue
+        if (eintrag.device_class or eintrag.original_device_class) != "temperature":
+            continue
+        geraet = dreg.async_get(eintrag.device_id)
+        modell = f"{getattr(geraet, 'model', '') or ''} {getattr(geraet, 'model_id', '') or ''}".upper()
+        if any(m in modell for m in FUEHLER_MODELLE) and eintrag.entity_id not in ids:
+            ids.append(eintrag.entity_id)
+    return ids
+
+
 def struktur(hass: HomeAssistant, entitaeten: list[str], thermostate: list[str]) -> tuple[dict[str, str], dict[str, int], dict[str, dict[str, str]]]:
     """Bereich (Raum) je Entität, Etage je Bereich und die Geschwister-Entitäten der Thermostate."""
     ereg = er.async_get(hass)
@@ -260,7 +280,10 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
         hass, zaehler + mess, jetzt - dt.timedelta(days=HISTORIE_TAGE), jetzt, "hour", faktoren
     )
     tage, spruenge_tag = await statistik(hass, _ids(opt, TAGESWERTE), jetzt - dt.timedelta(days=TAGE_JAHR), jetzt, "day")
-    fuenf, _ = await statistik(hass, _ids(opt, FUENF), jetzt - dt.timedelta(days=FUENF_TAGE), jetzt, "5minute")
+    fuehler = fuehler_suchen(hass, opt)
+    zugeordnet = [p["fuehler"] for r in (messung or {}).get("runden") or [] for p in r.get("positionen") or [] if p.get("fuehler")]
+    fuenf_ids = list(dict.fromkeys(_ids(opt, FUENF) + fuehler + zugeordnet))
+    fuenf, _ = await statistik(hass, fuenf_ids, jetzt - dt.timedelta(days=FUENF_TAGE), jetzt, "5minute")
     for eid, n in spruenge_tag.items():
         spruenge[eid] = max(spruenge.get(eid, 0), n)
 
@@ -268,14 +291,7 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
     verl.update(await verlauf(hass, _ids(opt, VERLAUF_WP), jetzt - dt.timedelta(days=9), jetzt))
     verl.update(await verlauf(hass, _listen(opt, ("lichter",)), jetzt - dt.timedelta(days=16), jetzt))
     verl.update(await verlauf(hass, _listen(opt, ("fenster",)), jetzt - dt.timedelta(days=HISTORIE_TAGE), jetzt))
-    regler_start = jetzt - dt.timedelta(days=4)
-    if messung and messung.get("phase") in ("runde", "umbau"):
-        runden = messung.get("runden") or []
-        aktuelle = runden[max(0, messung.get("runde", 1) - 1)] if runden else {}
-        if aktuelle.get("start") and (s := dt_util.parse_datetime(aktuelle["start"])):
-            regler_start = min(regler_start, s - dt.timedelta(hours=1))
-        regler_start = max(regler_start, jetzt - dt.timedelta(days=8))
-    verl.update(await verlauf(hass, thermostate + _listen(opt, ("raumregler",)), regler_start, jetzt, attribute=True))
+    verl.update(await verlauf(hass, thermostate + _listen(opt, ("raumregler",)), jetzt - dt.timedelta(days=4), jetzt, attribute=True))
     vorhersage = await wetter(hass, opt.get("wetter"))
     return {
         "zeit": jetzt,
@@ -288,11 +304,12 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
         "geschwister": geschwister,
         "vorhersage": vorhersage,
         "spruenge": spruenge,
+        "fuehler": fuehler,
     }
 
 
-def zustands_ids(opt: dict[str, Any], geschwister: dict[str, dict[str, str]]) -> list[str]:
-    ids = [*alle_entitaeten(opt), "sun.sun"]
+def zustands_ids(opt: dict[str, Any], geschwister: dict[str, dict[str, str]], fuehler: list[str] | None = None) -> list[str]:
+    ids = [*alle_entitaeten(opt), "sun.sun", *(fuehler or [])]
     for g in geschwister.values():
         ids += list(g.values())
     return ids

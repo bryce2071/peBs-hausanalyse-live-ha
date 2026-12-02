@@ -3,8 +3,8 @@
 Analysiert jede Stunde das ganze Haus – **Wärmepumpe, Heizkörper und Räume, PV, Akku, Wallbox, E-Auto, Haushaltsgeräte,
 Kühlschrank, Licht und Fenster** – vergleicht mit den eigenen Vortagen (wetterbereinigt) und mit ähnlichen Haushalten
 und zeigt live, ob alles in Ordnung ist, was sich verbessern lässt und **warum** etwas anders ist als sonst.
-Dazu kommt eine **geführte Heizkörper-Messung** mit den vorhandenen Thermostaten (hydraulischer Abgleich nach
-Raumverhalten und Heizkurven-Test).
+Dazu kommt eine **geführte Heizkörper-Messung mit Anlegefühlern** (z. B. SONOFF SNZB-02LD): wie viel Wärme an jedem
+Heizkörper ankommt und ob ein Raum vom Flur-Heizkörper abhängt – mit Ergebnis und was zu tun ist.
 
 *English: Hourly whole-house analysis for Home Assistant (heat pump, radiators and rooms, PV, battery, wallbox, EV,
 appliances, fridge, lights, windows) with weather-normalised comparisons against your own history and against typical
@@ -16,7 +16,7 @@ households, findings with reasons and tips, and a guided radiator measurement us
 | --- | --- |
 | Wärmepumpe | Arbeitszahl gestern/7 Tage/Saison, schlechter als bei ähnlichem Wetter (mit Grund), Heizwärme je Gradtag und hochgerechnet je m², Takten, Abtauen, Sperrzeit, Vorlauf über Soll, Spreizung, Heizkurve aus den Daten, Warmwasser-Anteil, **Plausibilität**: Strom laut Steuerung gegen echten Zähler und gegen die Energiebilanz des Hauses, Zählersprünge, Störung |
 | Räume & Heizkörper | Ist/Soll je Raum, Wohlfühlbereich (24 h), zu kalt/zu warm **mit Begründung** (Fenster offen, Soll gerade erhöht, Wärmepumpe macht Warmwasser, Heizkörper bleibt kalt, Ziel unrealistisch, Sonne, Regler-Boost, FRITZ!-Komfort „AN“), Batterie, offline, Räume ohne Fühler, Vorschlag zur Heizkurve |
-| Heizkörper-Messung | Plan mit Umbau-Anleitung, feste Messtemperatur, Regler pausieren, Fortschritt (≥ 72 h, ≥ 48 h unter 8 °C), Urteil je Heizkörper (passt, zu warm, knapp, wird nicht warm, zu klein) mit Empfehlung, Heizkurven-Test, alles wird zurückgestellt |
+| Heizkörper-Messung | Anlegefühler an Vor- und Rücklauf, Zuordnen durch Anwärmen in der Hand, Flur-Test (Flur wie immer → zu → wieder auf, je ≥ 12 h), Rundgang über alle übrigen Heizkörper, Ankommen der Vorlauftemperatur und Spreizung je Heizkörper, Urteil mit Empfehlung, alles wird zurückgestellt |
 | Strom & Verbrauch | Verbrauch heute/gestern gegen üblich, **Treiber des Mehrverbrauchs** (Wärmepumpe wegen Kälte, Auto geladen, Geräte …), Haushaltsstrom gegen Stromspiegel (aus Tagen ohne Autoladen), Grundlast nachts und ob sie steigt, Bilanz-Prüfung, **Netzzähler gegen Wallbox** (sieht der Hauszähler die ganze Ladeleistung?) |
 | PV & Akku | Ist gegen Prognose, Wechselrichter untereinander, Fehlermeldungen, Eigenverbrauch, Autarkie, Akku-Zyklen, Akku-Wirkungsgrad, Akku nachts leer, Tipp an Sonnentagen |
 | Wallbox & E-Auto | geladene Energie, Verbrauch je 100 km (winterbereinigt), Netzstrom fürs Auto obwohl PV übrig war, Ladegrenze 100 %, Akku-Gesundheit |
@@ -72,9 +72,9 @@ die **Quelle** des Vergleichswerts.
 | `sensor.hausanalyse_kennzahl_*` | Kennzahlen mit Langzeitstatistik (Arbeitszahl, Heizwärme je Gradtag, Grundlast, Autarkie, Kühlschrank je Tag …) |
 | `sensor.hausanalyse_heizkoerper_messung` | Phase der Messung, Anleitung, Fortschritt, Ergebnisse |
 | `button.hausanalyse_*` | Jetzt analysieren, Messung starten / weiter / abbrechen |
-| `number.hausanalyse_messtemperatur` | Temperatur, auf der die Thermostate während der Messung gehalten werden |
+| `number.hausanalyse_messtemperatur` | Mess-Solltemperatur (Standard 24 °C): darauf stehen die Funk-Thermostate der gemessenen Heizkörper, damit die Ventile offen sind |
 
-Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, weiter, zurueck, abbrechen),
+Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, weiter, neu_zuordnen, rundgang, beenden, abbrechen),
 `pebs_hausanalyse.befund_ausblenden` (z. B. 7 Tage), `pebs_hausanalyse.ergebnis` (liefert alles als Antwort).
 
 ## So arbeitet die Integration
@@ -89,16 +89,26 @@ Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, we
 
 ## Heizkörper-Messung
 
-1. **Vorbereitung** – Heizkörper entlüften, Voreinstellungen notieren, normal weiterleben.
-2. **Runde 1** – die Thermostate bleiben, wo sie sind; alle werden Tag und Nacht auf die Messtemperatur (Standard 21 °C)
-   gehalten, Raumregler wie Thermosmart werden pausiert.
-3. **Umbau** – die Anleitung sagt, welches Thermostat an welchen Heizkörper ohne Thermostat kommt und welcher Raumfühler wohin.
-4. **Runde 2** – diese Heizkörper werden gemessen.
-5. **Umbau zurück** – optional wird die Heizkurve für den Test um 0,05 abgesenkt.
-6. **Runde 3** – Heizkurven-Test.
-7. **Ergebnis** – je Heizkörper ein Urteil mit Empfehlung und eine Empfehlung zur Heizkurve. Alles Verstellte ist wieder wie vorher.
+Gemessen wird mit **Anlegefühlern** – z. B. SONOFF SNZB-02LD (Zigbee, Edelstahlsonde am 1,5-m-Kabel). Fühler dieses
+Modells findet die Integration selbst, sobald sie per ZHA oder Zigbee2MQTT gekoppelt sind; andere lassen sich unter
+*Konfigurieren → Heizkörper-Messung* eintragen.
 
-Jede Runde dauert mindestens 72 Stunden, davon 48 Stunden unter 8 °C Außentemperatur (höchstens 7 Tage).
+1. **Zuordnen** – für jede Messstelle einen Fühler in der Hand anwärmen; die Integration erkennt ihn am Temperaturanstieg
+   (+2 K) und hakt die Stelle ab. Dann kommt er ans Rohr: Vorlauf = Zulauf am Thermostatventil, Rücklauf = Ablauf an der
+   Rücklaufverschraubung, längs anlegen, festbinden, dick einpacken.
+2. **Flur-Test** (Runde 1) – die Heizkörper des Test-Raums (Standard: Wohnzimmer) je Vor- und Rücklauf und der
+   Test-Heizkörper (Standard: Flur/Eingang). Drei Abschnitte à mindestens 12 Stunden, davon mindestens 4 Stunden mit
+   warmem Heizkreis: *wie immer* → *zugedreht* → *wieder auf*. Zum Umschalten sagt die Karte Bescheid. Die
+   Funk-Thermostate im Test-Raum stehen auf der Mess-Solltemperatur, ihr Raum-Regler pausiert.
+3. **Rundgang** (freiwillig) – je Runde drei weitere Heizkörper (Vor- und Rücklauf) und ein Fühler in der Raumluft eines
+   Raums ohne Raumfühler, mindestens 12 Stunden mit offenen Ventilen.
+4. **Ergebnis** – je Heizkörper: Anteil der Heizkreis-Vorlauftemperatur, der am Zulauf ankommt (ab etwa 80 % gut, unter
+   etwa 55 % zu wenig), Spreizung Vor-/Rücklauf, Urteil und Empfehlung. Beim Flur-Test: ob der Raum vom Test-Heizkörper
+   abhängt und ob dann der ganze Heizkreis leidet (Wärmepumpe taktet, Spreizung steigt) oder nur dieser Raum
+   (Rohrführung) – mit „Was tun“. Thermostate und Regler sind nach jeder Runde wieder wie vorher.
+
+Gezählt werden nur 5-Minuten-Werte, in denen der Heizkreis-Vorlauf mindestens 8 K über 20 °C liegt und die Wärmepumpe
+nicht abtaut; die erste Stunde jedes Abschnitts zählt nicht.
 
 ## Datenschutz
 

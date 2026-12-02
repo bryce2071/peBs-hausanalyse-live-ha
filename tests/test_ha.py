@@ -78,7 +78,7 @@ async def test_einrichtung_erkennt_entitaeten():
     assert o["fenster"] == ["binary_sensor.k9"]
     assert sorted(o["personen_entitaeten"]) == ["person.emma", "person.peter"]
     assert o["auto_soc"] == "sensor.evcc_fronius_wattpilot_vehicle_soc"
-    assert o["messtemperatur"] == 21.0
+    assert o["test_temperatur"] == 24.0 and o["test_raum"] == "Wohnzimmer"
 
 
 async def test_optionen_abschnitte():
@@ -188,20 +188,49 @@ def test_statistik_zeilen_und_spruenge():
     assert z[0].mittel == 4.2 and z[0].delta is None
 
 
+def _fuehler_koppeln(hass, anzahl=3):
+    """Anlegefühler wie nach dem Koppeln per ZHA: Temperatursensor eines SNZB-02LD-Geräts."""
+    from types import SimpleNamespace as NS
+
+    hass.registry = getattr(hass, "registry", {})
+    hass.geraete = getattr(hass, "geraete", {})
+    ids = []
+    for i in range(1, anzahl + 1):
+        eid = f"sensor.sonoff_snzb_02ld_temperatur_{i}"
+        hass.geraete[f"snzb{i}"] = NS(model="SNZB-02LD", model_id=None, area_id=None)
+        hass.registry[eid] = NS(entity_id=eid, domain="sensor", disabled_by=None, device_id=f"snzb{i}", device_class=None,
+                                original_device_class="temperature", platform="zha", area_id=None)
+        hass.states.setzen(eid, "20.0", {"unit_of_measurement": "°C", "friendly_name": f"SONOFF SNZB-02LD {i}"})
+        ids.append(eid)
+    return ids
+
+
+async def _aufgaben(hass):
+    import asyncio
+
+    while hass.aufgaben:
+        aufgaben, hass.aufgaben = hass.aufgaben, []
+        await asyncio.gather(*aufgaben)
+
+
 async def test_ablauf_mit_messung(monkeypatch):
     hass, D = _hass_mit_haus()
+    fuehler = _fuehler_koppeln(hass)
+    bereiche = {**D.bereiche, "switch.ts_wz": "Wohnzimmer", "switch.ts_emma": "Emmas Zimmer"}
     cache = {
-        "stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
+        "stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": bereiche,
         "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {"sensor.wp_waerme_h": 3},
+        "fuehler": list(fuehler),
     }
 
     async def holen(*_a, **_k):
-        return cache
+        return dict(cache)
 
     monkeypatch.setattr(datenquellen, "alles_holen", holen)
     eintrag = ha_attrappe.ConfigEntry(options=dict(hausdaten.CFG))
     a = koordinator.Hausanalyse(hass, eintrag)
     await a.async_start()
+    assert a.daten["fuehler"] == fuehler  # gefunden über das Gerätemodell
     erg = await a.async_analysieren("Test")
     assert a.status["zustand"] == "ok", a.status
     assert erg["status"] == "warnung"
@@ -220,32 +249,45 @@ async def test_ablauf_mit_messung(monkeypatch):
     assert kz.native_value == pytest.approx(3.9, abs=0.2)
     assert all(sensor.KennzahlSensor(a, k).native_value is None or isinstance(sensor.KennzahlSensor(a, k).native_value, float) for k in KENNZAHLEN)
     m = sensor.MessungSensor(a)
-    assert m.native_value == "aus" and m.extra_state_attributes["knoepfe"] == ["starten"]
+    assert m.native_value == "aus" and m.extra_state_attributes["knoepfe"][0]["aktion"] == "starten"
+    assert m.extra_state_attributes["fuehler_gefunden"] == 3
 
-    # Messung: starten → Vorbereitung, weiter → Runde 1 (Regler aus, Thermostate auf 21 °C)
+    # Messung starten → Fühler zuordnen: der angewärmte Fühler wird live erkannt
     await a.async_messung("starten")
-    assert a.zustand["messung"]["phase"] == "vorbereitung"
+    assert a.zustand["messung"]["phase"] == "zuordnung"
+    assert sensor.MessungSensor(a).native_value == "zuordnung"
+    for eid in fuehler:
+        ha_attrappe.zustand_melden(hass, eid, "20.1")
+        ha_attrappe.zustand_melden(hass, eid, "25.3")
+        await _aufgaben(hass)
+    z = a.zustand["messung"]
+    assert z["phase"] == "bereit", z
+    assert [p["fuehler"] for p in z["runden"][0]["positionen"]] == fuehler
+    assert "Erkannt" in a.letzte_meldung and "Alle Messstellen" in a.letzte_meldung
+    assert not ha_attrappe.ZUSTANDS_HOERER  # nach dem Zuordnen hört die Integration nicht mehr zu
+
+    # Messung starten: Wohnzimmer-Thermostat auf 24 °C, Wohnzimmer-Regler aus – Emma bleibt unberührt
     hass.services.aufrufe.clear()
     await a.async_messung("weiter")
     aufrufe = hass.services.aufrufe
     assert ("switch", "turn_off", {"entity_id": "switch.ts_wz"}) in aufrufe
-    assert ("climate", "set_temperature", {"entity_id": "climate.h6", "temperature": 21.0}) in aufrufe
-    assert a.zustand["messung"]["phase"] == "runde"
-    assert sensor.MessungSensor(a).native_value == "runde"
+    assert ("climate", "set_temperature", {"entity_id": "climate.h3", "temperature": 24.0}) in aufrufe
+    assert not any(c[2].get("entity_id") in ("switch.ts_emma", "climate.h6") for c in aufrufe)
+    assert a.zustand["messung"]["phase"] == "messen"
+    assert sensor.MessungSensor(a).native_value == "messen"
 
-    # Live-Lauf: jemand stellt H6 zurück auf 28 °C → wird wieder auf 21 °C gesetzt
-    hass.states.daten["climate.h6"].attributes = {**hass.states.daten["climate.h6"].attributes, "temperature": 28.0}
+    # Live-Lauf: jemand stellt H3 zurück auf 21 °C → wird wieder auf 24 °C gesetzt
+    hass.states.daten["climate.h3"].attributes = {**hass.states.daten["climate.h3"].attributes, "temperature": 21.0}
     hass.services.aufrufe.clear()
     await a.async_analysieren("live", voll=False)
-    assert ("climate", "set_temperature", {"entity_id": "climate.h6", "temperature": 21.0}) in hass.services.aufrufe
+    assert ("climate", "set_temperature", {"entity_id": "climate.h3", "temperature": 24.0}) in hass.services.aufrufe
 
     # Abbrechen stellt alles zurück
     hass.services.aufrufe.clear()
     await a.async_messung("abbrechen")
     aufrufe = hass.services.aufrufe
     assert ("switch", "turn_on", {"entity_id": "switch.ts_wz"}) in aufrufe
-    assert ("climate", "set_temperature", {"entity_id": "climate.h6", "temperature": 28.0}) in aufrufe
-    assert ("number", "set_value", {"entity_id": "number.heizkurve", "value": 0.75}) in aufrufe
+    assert ("climate", "set_temperature", {"entity_id": "climate.h3", "temperature": 22.0}) in aufrufe
     assert a.zustand["messung"]["phase"] == "abgebrochen"
 
     # Befund ausblenden
@@ -255,20 +297,24 @@ async def test_ablauf_mit_messung(monkeypatch):
     assert "geraete.kuehlschrank_hoch" in {b["id"] for b in a.ergebnis["befunde"]}
 
 
-async def test_messtemperatur_aendern(monkeypatch):
+async def test_mess_solltemperatur_aendern(monkeypatch):
     hass, D = _hass_mit_haus()
+    fuehler = _fuehler_koppeln(hass, 2)
 
     async def holen(*_a, **_k):
         return {"stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
-                "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {}}
+                "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {}, "fuehler": fuehler}
 
     monkeypatch.setattr(datenquellen, "alles_holen", holen)
     a = koordinator.Hausanalyse(hass, ha_attrappe.ConfigEntry(options=dict(hausdaten.CFG), entry_id="e2"))
     await a.async_start()
     await a.async_messung("starten")
-    await a.async_messtemperatur(20.5)
-    assert a.zustand["messung"]["messtemp"] == 20.5
+    await a.async_messtemperatur(23.0)
+    assert a.zustand["messung"]["testtemp"] == 23.0
+    for eid in fuehler:
+        ha_attrappe.zustand_melden(hass, eid, "27.0")
+    await _aufgaben(hass)
     hass.services.aufrufe.clear()
     await a.async_messung("weiter")
-    assert ("climate", "set_temperature", {"entity_id": "climate.h1", "temperature": 20.5}) in hass.services.aufrufe
-    assert messung.ansicht(a._daten(), a.zustand["messung"])["messtemperatur"] == 20.5
+    assert ("climate", "set_temperature", {"entity_id": "climate.h3", "temperature": 23.0}) in hass.services.aufrufe
+    assert messung.ansicht(a._daten(), a.zustand["messung"])["messtemperatur"] == 23.0

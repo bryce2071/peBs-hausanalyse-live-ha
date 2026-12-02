@@ -125,98 +125,181 @@ def _sieben_thermostate():
     })
     D.bereiche.update({"climate.h2": "DG-Pit", "climate.h4": "Wohnzimmer", "climate.h5": "Küche", "climate.h7": "Wohnzimmer",
                        "sensor.tl_bad": "Bad", "sensor.tl_dg": "DG-Pit"})
-    for t in ("climate.h2", "climate.h4", "climate.h5", "climate.h7"):
-        D.zustaende[t] = Zustand("heat", {"temperature": 21.0, "current_temperature": 21.0, "friendly_name": t[-2:].upper()})
+    namen = {"climate.h2": "H2 DG-Pit", "climate.h4": "H4 TV", "climate.h5": "H5 Küche", "climate.h7": "H7 Esstisch links"}
+    for t, name in namen.items():
+        D.zustaende[t] = Zustand("heat", {"temperature": 21.0, "current_temperature": 21.0, "friendly_name": name})
     return D
 
 
-def test_plan_mit_sieben_thermostaten():
+def test_heizkoerper_namen_ohne_codes():
     D = _sieben_thermostate()
+    namen = {h["trv"]: h["name"] for h in messung.heizkoerper_liste(D) if h.get("trv")}
+    assert namen["climate.h3"] == "Wohnzimmer – Esstisch rechts"
+    assert namen["climate.h4"] == "Wohnzimmer – TV"
+    assert namen["climate.h2"] == "DG-Pit"
+    D.zustaende["climate.h4"] = Zustand("heat", {"friendly_name": "H4"})
+    D.zustaende["climate.h7"] = Zustand("heat", {"friendly_name": "Wohnzimmer Fenster"})
+    namen = {h["trv"]: h["name"] for h in messung.heizkoerper_liste(D) if h.get("trv")}
+    assert namen["climate.h4"] == "Wohnzimmer – Heizkörper 2"
+    assert namen["climate.h7"] == "Wohnzimmer – Fenster"
+
+
+FUEHLER = [f"sensor.snzb_{i}" for i in range(1, 8)]
+
+
+def _mit_fuehlern(D):
+    D.meta["fuehler"] = list(FUEHLER)
+    for f in FUEHLER:
+        D.zustaende[f] = Zustand("20.0", {"friendly_name": f"SNZB {f[-1]}", "unit_of_measurement": "°C"})
+    D.bereiche["switch.ts_wz"] = "Wohnzimmer"
+    D.bereiche["switch.ts_emma"] = "Emmas Zimmer"
+    return D
+
+
+def _zuordnen(z, fuehler):
+    """Fühler der Reihe nach „anwärmen“ – jeder bekommt die nächste offene Messstelle."""
+    for f in fuehler:
+        z, _ = messung.fuehler_wert(z, f, 20.0, "t")
+        z, meldung = messung.fuehler_wert(z, f, 24.5, "t")
+        assert meldung and "Erkannt" in meldung
+    return z
+
+
+def test_plan_flurtest_und_rundgang():
+    D = _mit_fuehlern(_sieben_thermostate())
     plan = messung.plan_erstellen(D)
-    assert [r["art"] for r in plan] == ["ist", "ohne", "kurve"]
-    zweite = {z["heizkoerper"]: z for z in plan[1]["zuordnung"]}
-    assert set(zweite) == {"Bad", "Corinnas Zimmer", "Saras Zimmer", "Flur/Eingang", "Kellerraum", "Gäste-WC"}
-    assert zweite["Kellerraum"]["thermostat"] == "climate.h1"  # Keller-Thermostat bleibt im Keller
-    assert zweite["Bad"]["fuehler"] == "sensor.tl_bad"
-    assert zweite["Corinnas Zimmer"]["fuehler"] and zweite["Saras Zimmer"]["fuehler"]
-    assert zweite["Gäste-WC"]["fuehler"] is None  # WC bekommt als Letztes einen Fühler
-    assert plan[2]["heizkurve"] == {"entity_id": "number.heizkurve", "alt": 0.75, "neu": 0.7}
-    # Kellerflur ist „aus“ → wird nicht gemessen
-    assert all("Keller" not in z["heizkoerper"] or z["heizkoerper"] == "Kellerraum" for z in plan[1]["zuordnung"])
+    erste = plan[0]
+    assert erste["art"] == "flurtest" and erste["test_hk"] == "Flur/Eingang" and erste["testraum"] == "Wohnzimmer"
+    stellen = [(p["hk"], p["seite"]) for p in erste["positionen"]]
+    wz = [hk for hk, _ in stellen if hk != "Flur/Eingang"]
+    # drei Wohnzimmer-Heizkörper je Vor- und Rücklauf, dazu der Flur-Vorlauf = 7 Fühler
+    assert len(stellen) == 7 and len(set(wz)) == 3 and ("Flur/Eingang", "VL") in stellen
+    assert [a["key"] for a in erste["abschnitte"]] == ["A1", "B", "A2"]
+    rund = plan[1:]
+    gemessen = {p["hk"] for r in rund for p in r["positionen"]}
+    # alle übrigen Heizkörper, aber nicht der Kellerflur („aus“) und nicht doppelt Flur/Wohnzimmer
+    assert "Flur im Keller" not in gemessen and "Flur/Eingang" not in gemessen
+    assert {"Bad", "Corinnas Zimmer", "Saras Zimmer", "Kellerraum", "Gäste-WC"} <= gemessen
+    assert all(len({p["hk"] for p in r["positionen"] if p["seite"] != "LUFT"}) <= 3 for r in rund)
+    # ein Fühler misst die Raumluft in einem Raum ohne Raumfühler
+    luft = [p for r in rund for p in r["positionen"] if p["seite"] == "LUFT"]
+    assert luft and all(p["hk"] in ("Corinnas Zimmer", "Saras Zimmer", "Kellerraum", "Gäste-WC") for p in luft)
 
 
-def test_messung_ablauf_komplett():
-    D = _sieben_thermostate()
-    z = messung.neu()
-    z, akt, _ = messung.schritt(D, z, "starten")
-    assert z["phase"] == "vorbereitung" and not akt
+def _reihe(D, eid, abschnitte):
+    """5-Minuten-Werte für eine Entität: [(von, bis, wert)]."""
+    zeilen = D.fuenf.setdefault(eid, [])
+    for von, bis, wert in abschnitte:
+        t = von
+        while t < bis:
+            zeilen.append(Zeile(start=t, mittel=wert))
+            t += dt.timedelta(minutes=5)
+    zeilen.sort(key=lambda z: z.start)
+
+
+def test_flurtest_ablauf_und_ergebnis():
+    D = _mit_fuehlern(_sieben_thermostate())
+    J = D.jetzt.replace(minute=0, second=0, microsecond=0)
+    D.jetzt = J
+    z, akt, meldung = messung.schritt(D, messung.neu(), "starten")
+    assert z["phase"] == "zuordnung" and not akt and "anwärmen" in meldung
+    v = messung.ansicht(D, z)
+    assert "Jetzt dran" in v["anleitung"] and v["messpunkte"][0]["status"] == "offen" and v["hilfe"]
+    # Ein Fühler, der nur wenig wärmer wird, wird nicht erkannt
+    z, m = messung.fuehler_wert(z, FUEHLER[0], 21.0, "t")
+    assert m is None
+    z = _zuordnen(z, FUEHLER)
+    assert z["phase"] == "bereit"
+    positionen = z["runden"][0]["positionen"]
+    assert [p["fuehler"] for p in positionen] == FUEHLER
+
     z, akt, _ = messung.schritt(D, z, "weiter")
-    assert z["phase"] == "runde" and z["runde"] == 1
-    arten = [a["art"] for a in akt]
-    assert arten.count("schalter") == 2 and arten.count("solltemp") == 7
-    assert z["gesichert"]["schalter"] == {"switch.ts_wz": "on", "switch.ts_emma": "on"}
-    assert z["gesichert"]["heizkurve"] == {"entity_id": "number.heizkurve", "wert": 0.75}
-
-    # Durchsetzen: Thermostat mit falschem Soll wird zurückgestellt, eingeschaltete Regler wieder aus
-    akt = messung.durchsetzen(D, z)
-    assert {"art": "solltemp", "entity_id": "climate.h6", "wert": 21.0} in akt
+    assert z["phase"] == "messen"
+    trvs = {a["entity_id"] for a in akt if a["art"] == "solltemp"}
+    assert trvs == {"climate.h3", "climate.h4", "climate.h7"} and all(a["wert"] == 24.0 for a in akt if a["art"] == "solltemp")
     assert {"art": "schalter", "entity_id": "switch.ts_wz", "an": False} in akt
+    assert "switch.ts_emma" not in {a["entity_id"] for a in akt}
+    # Durchsetzen: Thermostat steht noch auf 22 °C → zurück auf 24 °C
+    assert {"art": "solltemp", "entity_id": "climate.h3", "wert": 24.0} in messung.durchsetzen(D, z)
 
-    # Runde 1 zurückdatieren (80 h, kalt genug) → automatisch zum Umbau
-    z["runden"][0]["start"] = (D.jetzt - dt.timedelta(hours=80)).isoformat()
-    z, akt, meldung = messung.auto(D, z)
-    assert z["phase"] == "umbau" and "fertig" in meldung
-    assert z["runden"][0]["ergebnis"]
-    ansicht = messung.ansicht(D, z)
-    assert "Thermostate umsetzen" in ansicht["anleitung"] and "Kellerraum" in ansicht["anleitung"]
-    assert ansicht["knoepfe"] == ["weiter", "zurueck", "abbrechen"]
+    # Messwerte: Heizkreis 35 °C; Wohnzimmer bekommt nur mit offenem Flur warmes Wasser
+    a1, b, a2 = (J - dt.timedelta(hours=40), J - dt.timedelta(hours=27)), (J - dt.timedelta(hours=27), J - dt.timedelta(hours=14)), \
+        (J - dt.timedelta(hours=14), J)
+    _reihe(D, "sensor.hk_ist", [(a1[0], J, 35.0)])
+    werte = {"VL": (33.0, 23.5, 33.0), "RL": (29.5, 22.5, 29.5)}
+    for p in positionen:
+        if p["hk"] == "Flur/Eingang":
+            reihe = (33.0, 20.5, 33.0) if p["seite"] == "VL" else (29.0, 20.5, 29.0)
+        else:
+            reihe = werte[p["seite"]]
+        _reihe(D, p["fuehler"], [(a1[0], a1[1], reihe[0]), (b[0], b[1], reihe[1]), (a2[0], a2[1], reihe[2])])
 
-    z, akt, _ = messung.schritt(D, z, "weiter")
-    assert z["phase"] == "runde" and z["runde"] == 2
-    z["runden"][1]["start"] = (D.jetzt - dt.timedelta(hours=75)).isoformat()
-    z, akt, _ = messung.auto(D, z)
-    assert z["phase"] == "umbau"
-    ansicht = messung.ansicht(D, z)
-    assert "zurück" in ansicht["anleitung"] and "0,70" in ansicht["anleitung"]
-
-    z, akt, _ = messung.schritt(D, z, "weiter")
-    assert {"art": "zahl", "entity_id": "number.heizkurve", "wert": 0.7} in akt
-    z["runden"][2]["start"] = (D.jetzt - dt.timedelta(hours=75)).isoformat()
-    z, akt, _ = messung.auto(D, z)
-    assert z["phase"] == "fertig"
-    assert {"art": "wiederherstellen"} in akt
-    wieder = messung.wiederherstellen_aktionen(z)
-    assert {"art": "zahl", "entity_id": "number.heizkurve", "wert": 0.75} in wieder
-    assert {"art": "schalter", "entity_id": "switch.ts_wz", "an": True} in wieder
-    ges = z["zusammenfassung"]
-    assert ges["heizkoerper"] and ges["heizkurve"]
-    ansicht = messung.ansicht(D, z)
-    assert ansicht["phase"] == "fertig" and ansicht["knoepfe"] == ["starten"]
-
-
-def test_messung_bewertung_urteile():
-    D = _sieben_thermostate()
-    z = messung.neu()
-    z, _, _ = messung.schritt(D, z, "starten")
-    z, _, _ = messung.schritt(D, z, "weiter")
     runde = z["runden"][0]
-    runde["start"] = (D.jetzt - dt.timedelta(hours=80)).isoformat()
-    ergebnisse = {e["thermostat"]: e for e in messung.bewerten(D, z, runde)}
-    # Emma: Raum 21,2 °C, Ziel (gemessen am Thermostat-Soll 28 °C im Verlauf) → nicht erreicht, Heizkörper kaum wärmer → kalt
-    assert ergebnisse["climate.h6"]["urteil"] in ("kalt", "zu_schwach")
-    # Partyraum: 21,5 °C bei Soll 21 °C → passt
-    assert ergebnisse["climate.h1"]["urteil"] == "passt"
-    # Thermostate ohne Verlauf/Fühlerdaten → zu wenig Daten
-    assert ergebnisse["climate.h5"]["urteil"] == "zu_wenig_daten"
+    runde["abschnitte"][0]["start"] = a1[0].isoformat()
+    z, akt, meldung = messung.auto(D, z)
+    assert z["phase"] == "warten" and "zudrehen" in meldung
+    runde["abschnitte"][0]["ende"] = a1[1].isoformat()
+    v = messung.ansicht(D, z)
+    assert v["knoepfe"][0]["text"] == "Erledigt" and "zudrehen" in v["anleitung"]
 
-
-def test_abbrechen_stellt_zurueck():
-    D = _sieben_thermostate()
-    z, _, _ = messung.schritt(D, messung.neu(), "starten")
     z, _, _ = messung.schritt(D, z, "weiter")
-    z, akt, _ = messung.schritt(D, z, "abbrechen")
-    assert z["phase"] == "abgebrochen" and akt == [{"art": "wiederherstellen"}]
-    assert messung.ansicht(D, z)["knoepfe"] == ["starten"]
+    assert z["phase"] == "messen"
+    runde["abschnitte"][1]["start"] = b[0].isoformat()
+    z, _, meldung = messung.auto(D, z)
+    assert z["phase"] == "warten" and "wieder" in meldung
+    runde["abschnitte"][1]["ende"] = b[1].isoformat()
+    z, _, _ = messung.schritt(D, z, "weiter")
+    runde["abschnitte"][2]["start"] = a2[0].isoformat()
+    z, akt, meldung = messung.auto(D, z)
+    assert z["phase"] == "zwischenergebnis"
+    # Thermostate und Wohnzimmer-Regler zurück
+    assert {"art": "schalter", "entity_id": "switch.ts_wz", "an": True} in akt
+    assert {"art": "solltemp", "entity_id": "climate.h3", "wert": 22.0} in akt
+
+    erg = runde["ergebnis"]
+    fazit = erg["fazit"]
+    assert fazit["stufe"] == "warnung" and "hängt am Heizkörper Flur/Eingang" in fazit["titel"]
+    assert fazit["werte"]["ankommen_offen"] > 0.7 and fazit["werte"]["ankommen_zu"] < 0.3
+    assert any("nie ganz zudrehen" in t for t in fazit["was_tun"])
+    wz_zeilen = [zl for zl in erg["zeilen"] if zl["heizkoerper"] not in ("Flur/Eingang",)]
+    assert all(zl["stufe"] == "warnung" for zl in wz_zeilen)
+    v = messung.ansicht(D, z)
+    assert v["knoepfe"][0]["text"] == "Rundgang starten" and "Was tun" in v["anleitung"]
+
+    # Rundgang starten → neue Zuordnung; dann beenden → Ergebnis
+    z, _, _ = messung.schritt(D, z, "rundgang")
+    assert z["phase"] == "zuordnung" and z["runde"] == 2
+    assert all(p["fuehler"] is None for p in z["runden"][1]["positionen"])
+    z, akt, _ = messung.schritt(D, z, "beenden")
+    assert z["phase"] == "fertig" and {"art": "wiederherstellen"} in akt
+    ges = z["zusammenfassung"]
+    assert ges["fazits"] and ges["was_tun"]
+    v = messung.ansicht(D, z)
+    assert "Was tun" in v["anleitung"] and v["knoepfe"][0]["aktion"] == "starten"
+
+
+def test_flurtest_ohne_abhaengigkeit_und_urteile():
+    assert messung._urteil({"ankommen": 0.9, "spreizung": 6})[0] == "ok"
+    assert messung._urteil({"ankommen": 0.9, "spreizung": 2})[1] == "Gut versorgt, viel Durchfluss"
+    assert messung._urteil({"ankommen": 0.7, "spreizung": 8})[0] == "hinweis"
+    assert messung._urteil({"ankommen": 0.45, "spreizung": 8})[1] == "Bekommt zu wenig warmes Wasser"
+    assert messung._urteil({"ankommen": 0.2})[1] == "Kommt kaum Wärme an"
+    assert messung._urteil({"ankommen": 0.9, "spreizung": 20})[0] == "warnung"
+    runde = {"art": "flurtest", "test_hk": "Flur", "testraum": "Wohnzimmer",
+             "positionen": [{"hk": "WZ 1", "seite": "VL"}, {"hk": "Flur", "seite": "VL"}], "abschnitte": []}
+    hks = lambda wz, flur: {"WZ 1": {"ankommen": wz, "traum": 21.0}, "Flur": {"ankommen": flur, "traum": 20.0}}  # noqa: E731
+    werte = {"A1": {"hks": hks(0.85, 0.8), "thk": 35}, "B": {"hks": hks(0.83, 0.05), "thk": 35}, "A2": {"hks": hks(0.86, 0.8), "thk": 35}}
+    erg = messung._bewerten_flurtest(runde, werte)
+    assert erg["fazit"]["stufe"] == "ok" and "Kein Einfluss" in erg["fazit"]["titel"]
+    # Flur war im Abschnitt B gar nicht zu → unsicher
+    werte["B"]["hks"]["Flur"]["ankommen"] = 0.7
+    assert "nicht ganz zu" in messung._bewerten_flurtest(runde, werte)["fazit"]["titel"]
+
+
+def test_alter_messzustand_wird_verworfen():
+    alt = {"phase": "runde", "runde": 1, "runden": [{"zuordnung": []}]}
+    assert messung.gueltig(alt)["phase"] == "aus"
+
 
 
 def test_wechselrichter_nachts_kein_fehler():
@@ -253,3 +336,16 @@ def test_wallbox_gegen_netzzaehler():
     # Ladetage kommen aus der Ladeleistung
     tage = [D.heute - dt.timedelta(days=i) for i in range(1, 8)]
     assert {t.weekday() for t in energie.ladetage(D, tage)} == {0, 3}
+
+
+def test_abbrechen_stellt_zurueck():
+    D = _mit_fuehlern(_sieben_thermostate())
+    z, _, _ = messung.schritt(D, messung.neu(), "starten")
+    z = _zuordnen(z, FUEHLER)
+    z, _, _ = messung.schritt(D, z, "weiter")
+    z, akt, _ = messung.schritt(D, z, "abbrechen")
+    assert z["phase"] == "abgebrochen" and akt == [{"art": "wiederherstellen"}]
+    wieder = messung.wiederherstellen_aktionen(z)
+    assert {"art": "schalter", "entity_id": "switch.ts_wz", "an": True} in wieder
+    assert {"art": "solltemp", "entity_id": "climate.h4", "wert": 21.0} in wieder
+    assert messung.ansicht(D, z)["knoepfe"][0]["aktion"] == "starten"

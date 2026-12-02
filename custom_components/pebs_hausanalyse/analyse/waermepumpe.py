@@ -238,23 +238,37 @@ def analysieren(D: Daten) -> Bereich:
                 isg_t, mess_t = isg_strom(x), x.get("e_mess")
                 if g and isg_t is not None and mess_t is not None:
                     geraete = sum(D.summe(e, s_t, e_t) or 0 for e in geraete_ids(D).values())
-                    bilanz.append((g, isg_t, mess_t, geraete))
+                    weitere = {e: D.summe(e, s_t, e_t) or 0 for e in D.liste("weitere_geraete")}
+                    bilanz.append((g, isg_t, mess_t, geraete, weitere))
             if len(bilanz) >= 3:
                 n = len(bilanz)
                 g_m = sum(b[0] for b in bilanz) / n
                 isg_m = sum(b[1] for b in bilanz) / n
                 mess_m = sum(b[2] for b in bilanz) / n
                 ger_m = sum(b[3] for b in bilanz) / n
+                weitere_je_geraet: dict[str, float] = {}
+                for b in bilanz:
+                    for e, v in b[4].items():
+                        weitere_je_geraet[e] = weitere_je_geraet.get(e, 0.0) + v / n
+                weit_m = sum(weitere_je_geraet.values())
                 rest_isg, rest_mess = g_m - isg_m - ger_m, g_m - mess_m - ger_m
-                # Untergrenze für alles Übrige: halber Durchschnittshaushalt ohne die einzeln gemessenen Geräte
-                minimum = max(2.0, V.stromspiegel(int(D.c("personen", 4) or 4)) / 365 * 0.5 - ger_m)
+                # Untergrenze für alles Übrige: was die weiteren Messsteckdosen (NAS, Aquarium …) ohnehin zeigen,
+                # mindestens aber ein halber Durchschnittshaushalt ohne die einzeln gemessenen Großgeräte
+                minimum = max(2.0, weit_m + 1.0, V.stromspiegel(int(D.c("personen", 4) or 4)) / 365 * 0.5 - ger_m)
+                if weit_m >= 1.0:
+                    groesste = sorted(weitere_je_geraet, key=lambda e: -weitere_je_geraet[e])[:2]
+                    vergleich_text = (f"weniger, als allein die übrigen einzeln gemessenen Geräte ({aufzaehlung([D.name(e) for e in groesste])} "
+                                      f"u. a.) schon brauchen: {de(weit_m)} kWh am Tag")
+                else:
+                    vergleich_text = "weniger, als Router, Licht, Kochen und Standby allein brauchen"
                 ohne_auto = f"An {n} Tagen ohne Autoladen" if len(ohne) < len(letzte30) else f"In den letzten {n} Tagen"
                 if rest_isg < minimum <= rest_mess:
                     saetze.append(
                         f"{ohne_auto} hat das Haus laut Netz, PV und Akku im Mittel {de(g_m)} kWh am Tag verbraucht, die Wärmepumpe "
-                        f"laut Steuerung {de(isg_m)} kWh, laut Zähler {de(mess_m)} kWh. Mit dem Wert der Steuerung blieben für alles "
-                        f"andere nur {de(rest_isg)} kWh am Tag – weniger, als ein Haushalt allein mit Kühlschrank, Router und Standby braucht. "
-                        "Die Steuerung zeigt also zu viel an."
+                        f"laut Steuerung {de(isg_m)} kWh, laut Zähler {de(mess_m)} kWh. Mit dem Wert der Steuerung "
+                        + (f"bliebe für alles andere nichts übrig (rechnerisch {de(rest_isg)} kWh am Tag)" if rest_isg < 0 else
+                           f"blieben für alles andere nur {de(rest_isg)} kWh am Tag – {vergleich_text}")
+                        + ". Die Steuerung zeigt also zu viel an."
                     )
                 elif rest_mess < minimum <= rest_isg:
                     saetze.append(
@@ -337,7 +351,7 @@ def analysieren(D: Daten) -> Bereich:
         verd = [(v, b, 1.0 if (z or "").lower() == "on" else 0.0) for v, b, z, _ in D.segmente(D.c("verdichter"), start)]
         ww = [(v, b, 1.0 if (z or "").lower() == "on" else 0.0) for v, b, z, _ in D.segmente(D.c("wp_ww_betrieb"), start)] if D.c("wp_ww_betrieb") else []
         abt = [(v, b, 1.0 if (z or "").lower() == "on" else 0.0) for v, b, z, _ in D.segmente(D.c("abtauen"), start)] if D.c("abtauen") else []
-        ueber, spreiz = [], []
+        ueber, spreiz, vor_werte, rueck_werte, soll_werte = [], [], [], [], []
         for z in vor:
             mitte = z.start + dt.timedelta(minutes=2, seconds=30)
             if wert_um(verd, mitte) != 1.0 or (abt and wert_um(abt, mitte) == 1.0):
@@ -349,9 +363,13 @@ def analysieren(D: Daten) -> Bereich:
             s = soll.get(z.start)
             if s is not None and s > 20:
                 ueber.append(z.mittel - s)
+                vor_werte.append(z.mittel)
+                soll_werte.append(s)
             r = rueck.get(z.start)
             if r is not None:
                 spreiz.append(z.mittel - r)
+                if s is not None and s > 20:
+                    rueck_werte.append(r)
         u = mittel(ueber) if len(ueber) >= 24 else None
         sp = mittel(spreiz) if len(spreiz) >= 24 else None
         if sp is not None:
@@ -363,8 +381,14 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     "vorlauf_hoch", "hinweis", "Wärmepumpe heizt wärmer als nötig",
                     f"Beim Heizen lag der Vorlauf der Wärmepumpe in den letzten 3 Tagen im Mittel {de(u, 1)} K über dem, was der Heizkreis verlangt.",
-                    warum=f"Jedes Kelvin mehr kostet grob {de(V.COP_JE_KELVIN * 100, 1)} % Effizienz. Ursachen: Pufferspeicher mit Mischer, "
-                    "große Schalthysterese, Puffer-Solltemperatur höher als der Heizkreis.",
+                    warum=(
+                        f"Im Mittel Vorlauf {de(mittel(vor_werte))} °C bei einem Heizkreis-Soll von {de(mittel(soll_werte))} °C"
+                        + (f"; selbst der Rücklauf kommt mit {de(mittel(rueck_werte))} °C wärmer zurück, als der Heizkreis braucht – "
+                           "der Puffer wird also höher geladen als nötig" if len(rueck_werte) >= 24 and mittel(rueck_werte) > mittel(soll_werte) + 2
+                           else "")
+                        + f". Jedes Kelvin mehr kostet grob {de(V.COP_JE_KELVIN * 100, 1)} % Effizienz. Ursachen: Pufferspeicher mit Mischer, "
+                        "große Schalthysterese, Puffer-Solltemperatur höher als der Heizkreis."
+                    ),
                     tipp="Puffer-Soll an den Heizkreis koppeln bzw. Überhöhung/Hysterese reduzieren (Fachbetrieb oder ISG-Einstellungen).",
                     symbol="mdi:thermometer-high",
                 )

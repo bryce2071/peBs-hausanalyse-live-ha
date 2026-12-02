@@ -143,6 +143,9 @@ class Hausanalyse:
         if fuehler != self.daten.get("fuehler"):
             self.daten["fuehler"] = fuehler
             self._fuehler_abo()
+            if self.daten.get("stunden"):
+                # Karte gleich aktualisieren („Gefunden: n“, Plan an die Zahl der Fühler anpassen)
+                self.hass.async_create_task(self.async_analysieren("Fühler gekoppelt", voll=False))
 
     async def _erster_lauf(self, _now: Any = None) -> None:
         await self.async_analysieren("Start", voll=True)
@@ -190,6 +193,12 @@ class Hausanalyse:
                 D = self._daten()
                 # Messung: stündlich Zwischenergebnis/Weiterschalten, alle 5 Minuten Solltemperaturen halten
                 z = self.zustand.get("messung") or messung.neu()
+                z, meldung_plan = messung.anpassen(D, z)
+                if meldung_plan:
+                    self.zustand["messung"] = z
+                    self.letzte_meldung = meldung_plan
+                    self._speichern()
+                    self._fuehler_abo()
                 if voll:
                     neu_z, aktionen, meldung = await self.hass.async_add_executor_job(messung.auto, D, z)
                     if aktionen or neu_z is not z:

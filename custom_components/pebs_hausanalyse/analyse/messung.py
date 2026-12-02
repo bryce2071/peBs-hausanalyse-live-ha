@@ -239,7 +239,8 @@ def _position(nr: int, i: int, hk: dict[str, Any], seite: str) -> dict[str, Any]
 
 def plan_erstellen(D: Daten, anzahl: int | None = None) -> list[dict[str, Any]]:
     """Runden: zuerst der Flur-Test (Test-Raum + Test-Heizkörper), dann der Rundgang über alle übrigen Heizkörper."""
-    n = max(2, anzahl or len(kandidaten(D)) or 7)
+    k = len(kandidaten(D))
+    n = max(2, anzahl or (k if k >= 2 else 7))
     alle = heizkoerper_liste(D)
     raum = testraum(D)
     test = test_heizkoerper(D)
@@ -276,7 +277,7 @@ def plan_erstellen(D: Daten, anzahl: int | None = None) -> list[dict[str, Any]]:
         gemessen = {h["name"] for h in im_raum} | {test_hk["name"]}
     rest = [h for h in alle if h["name"] not in gemessen]
     rest.sort(key=lambda h: (-int(h.get("etage") or 0), h["name"]))
-    pro = max(1, (n - 1) // 2)
+    pro = max(1, n // 2)  # je Heizkörper 2 Fühler; ein freier Fühler misst die Raumluft
     for i in range(0, len(rest), pro):
         gruppe = rest[i:i + pro]
         nr = len(runden) + 1
@@ -412,8 +413,13 @@ def schritt(D: Daten, z: dict[str, Any], aktion: str) -> tuple[dict[str, Any], l
     if aktion == "starten":
         if phase in LAUFEND:
             return z, [], "Die Messung läuft bereits."
+        k = len(kandidaten(D))
+        if k < 2:
+            return z, [], (f"Erst mindestens zwei Anlegefühler koppeln (gefunden: {k}) – Anleitung unten. "
+                           "Danach erscheint „Messung starten“.")
         z = neu()
-        z["runden"] = plan_erstellen(D)
+        z["runden"] = plan_erstellen(D, k)
+        z["plan_fuehler"] = k
         if not z["runden"]:
             return z, [], "Keine Heizkörper gefunden – bitte in den Optionen Thermostate und Heizkörper ohne Thermostat eintragen."
         z["testtemp"] = testtemp(D)
@@ -485,6 +491,44 @@ def schritt(D: Daten, z: dict[str, Any], aktion: str) -> tuple[dict[str, Any], l
         return z, [], f"{z['runden'][nr - 1]['titel']}: Fühler umsetzen und neu zuordnen."
 
     return z, [], "Nichts zu tun."
+
+
+def anpassen(D: Daten, z: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Vor dem ersten Messen: Plan an die Zahl der gekoppelten Fühler anpassen (z. B. 6 statt 7, oder später gekoppelte).
+
+    Schon zugeordnete Fühler behalten ihre Messstelle, wenn es sie im neuen Plan noch gibt.
+    """
+    z = gueltig(z)
+    if z.get("phase") not in ("zuordnung", "bereit") or z.get("runde") != 1 or not z.get("runden"):
+        return z, None
+    if any(r.get("start") for r in z["runden"]):
+        return z, None
+    k = len(kandidaten(D))
+    if k < 2 or k == z.get("plan_fuehler"):
+        return z, None
+    plan = plan_erstellen(D, k)
+    if not plan:
+        return z, None
+    alt = z["runden"][0]
+    belegt = {(p["hk"], p["seite"]): p for p in alt["positionen"] if p.get("fuehler")}
+    erste = plan[0]
+    erste["alle_positionen"] = [dict(p) for p in erste["positionen"]]
+    vergeben: set[str] = set()
+    for p in erste["positionen"]:
+        b = belegt.get((p["hk"], p["seite"]))
+        if b and b["fuehler"] not in vergeben:
+            p["fuehler"], p["erkannt"] = b["fuehler"], b.get("erkannt")
+            vergeben.add(b["fuehler"])
+    z["runden"] = plan
+    z["plan_fuehler"] = k
+    z["phase"] = "zuordnung" if _offene(erste) else "bereit"
+    basis = z.setdefault("zuordnung", {}).setdefault("basis", {})
+    for eid, wert in _werte(D).items():
+        if eid not in vergeben:
+            basis.setdefault(eid, wert)
+    meldung = f"Plan an {k} Anlegefühler angepasst: {len(erste['positionen'])} Messstellen in Runde 1."
+    _notiz(z, D.jetzt.isoformat(), meldung)
+    return z, meldung
 
 
 def auto(D: Daten, z: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
@@ -1070,6 +1114,23 @@ def _ergebnis_zeilen(erg: dict[str, Any] | None) -> list[dict[str, Any]]:
     return zeilen + list(erg.get("zeilen") or [])
 
 
+def _flur_stellen(runde: dict[str, Any]) -> str:
+    """„Esstisch rechts und TV je Vor- und Rücklauf, Esstisch links nur Vorlauf, dazu Flur/Eingang (Vorlauf)“."""
+    test = runde["test_hk"]
+    voll, nur_vl = [], []
+    for name in dict.fromkeys(p["hk"] for p in runde["positionen"] if p["hk"] != test and p["seite"] != "LUFT"):
+        seiten = {p["seite"] for p in runde["positionen"] if p["hk"] == name}
+        (voll if "RL" in seiten else nur_vl).append(name.split(" – ", 1)[-1])
+    teile = []
+    if voll:
+        teile.append(aufzaehlung(voll) + (" je Vor- und Rücklauf" if len(voll) > 1 else " Vor- und Rücklauf"))
+    if nur_vl:
+        teile.append(aufzaehlung(nur_vl) + " nur Vorlauf")
+    test_seiten = {p["seite"] for p in runde["positionen"] if p["hk"] == test}
+    teile.append(f"dazu {test} ({'Vor- und Rücklauf' if 'RL' in test_seiten else 'Vorlauf'})")
+    return ", ".join(teile)
+
+
 def ansicht(D: Daten, z: dict[str, Any]) -> dict[str, Any]:
     """Was Sensor und Karte zeigen: Phase, Überschrift, Anleitung (Markdown), Fortschritt, Messstellen, Ergebnisse, Knöpfe."""
     z = gueltig(z)
@@ -1096,9 +1157,8 @@ def ansicht(D: Daten, z: dict[str, Any]) -> dict[str, Any]:
             "die Integration erkennt ihn – und ans Rohr klemmen.",
         ]
         if erste and erste["art"] == "flurtest":
-            wz = list(dict.fromkeys(p["hk"].split(" – ", 1)[-1] for p in erste["positionen"] if p["hk"] != erste["test_hk"]))
             teile.append(
-                f"2. **{erste['titel']}** (etwa 1½–2 Tage): {aufzaehlung(wz)} je Vor- und Rücklauf, dazu {erste['test_hk']}. "
+                f"2. **{erste['titel']}** (etwa 1½–2 Tage): {_flur_stellen(erste)}. "
                 f"Drei Abschnitte à mindestens {de(MIN_STUNDEN, 0)} h: wie immer → zugedreht → wieder auf. Zum Umschalten "
                 f"sagt dir die Karte Bescheid. Die Thermostate im Raum {erste['testraum']} stehen dabei auf {de(t, 1)} °C, "
                 "damit die Ventile offen sind."
@@ -1118,12 +1178,17 @@ def ansicht(D: Daten, z: dict[str, Any]) -> dict[str, Any]:
             "dann der ganze Heizkreis leidet (Wärmepumpe taktet, Spreizung steigt) oder nur dieser Raum (Rohrführung). Am Ende steht, "
             "was zu tun ist."
         )
-        teile.append(f"Gefunden: **{n_fuehler} Anlegefühler**." if n_fuehler else
-                     "Noch keine Anlegefühler gefunden – erst koppeln (Anleitung unten), dann starten.")
+        if n_fuehler >= 2:
+            teile.append(f"Gefunden: **{n_fuehler} Anlegefühler** – der Plan oben ist für genau diese Zahl.")
+        else:
+            teile.append(("Noch keine Anlegefühler gefunden" if not n_fuehler else "Erst ein Anlegefühler gefunden")
+                         + " – erst koppeln (Anleitung unten). Sobald mindestens zwei da sind, erscheint hier "
+                         "„Messung starten“ und der Plan passt sich an ihre Zahl an.")
         teile.append("Was die Integration verstellt (Thermostate, Thermosmart), stellt sie nach jeder Runde und beim Abbrechen zurück.")
         anleitung = "\n\n".join(teile)
         hilfe = KOPPELN + "\n\n" + ANLEITUNG_ANBRINGEN
-        knoepfe = [_knopf("starten", "Messung starten", "mdi:play-circle-outline", "haupt")]
+        if n_fuehler >= 2:
+            knoepfe = [_knopf("starten", "Messung starten", "mdi:play-circle-outline", "haupt")]
         if phase == "abgebrochen":
             ergebnisse = [zl for r in runden for zl in _ergebnis_zeilen(r.get("ergebnis"))]
 

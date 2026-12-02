@@ -273,6 +273,61 @@ def test_plan_flurtest_und_rundgang():
     assert luft and all(p["hk"] in ("Corinnas Zimmer", "Saras Zimmer", "Kellerraum", "Gäste-WC") for p in luft)
 
 
+def _fuehler_setzen(D, anzahl):
+    D.meta["fuehler"] = FUEHLER[:anzahl]
+    return D
+
+
+def test_plan_mit_sechs_fuehlern():
+    D = _fuehler_setzen(_mit_fuehlern(_sieben_thermostate()), 6)
+    plan = messung.plan_erstellen(D)
+    stellen = [(p["hk"], p["seite"]) for p in plan[0]["positionen"]]
+    # Flur-Vorlauf bleibt (Kontrolle, ob der Flur wirklich zu war); ein Wohnzimmer-Heizkörper nur mit Vorlauf
+    assert len(stellen) == 6 and ("Flur/Eingang", "VL") in stellen
+    assert sum(1 for _, s in stellen if s == "RL") == 2
+    assert messung._flur_stellen(plan[0]) == ("Esstisch rechts und TV je Vor- und Rücklauf, Esstisch links nur Vorlauf, "
+                                              "dazu Flur/Eingang (Vorlauf)")
+    # Rundgang: alle 6 Fühler je Runde genutzt (3 Heizkörper), keine halb leeren Runden
+    rund = plan[1:]
+    assert len(rund) == 3
+    assert all(len(r["positionen"]) == 6 for r in rund)
+    v = messung.ansicht(D, messung.neu())
+    assert "Esstisch links nur Vorlauf" in v["anleitung"] and "Gefunden: **6 Anlegefühler**" in v["anleitung"]
+    assert [k["aktion"] for k in v["knoepfe"]] == ["starten"]
+
+
+def test_start_erst_mit_gekoppelten_fuehlern():
+    D = _fuehler_setzen(_mit_fuehlern(_sieben_thermostate()), 0)
+    v = messung.ansicht(D, messung.neu())
+    assert v["knoepfe"] == [] and "Noch keine Anlegefühler gefunden" in v["anleitung"]
+    z, aktionen, meldung = messung.schritt(D, messung.neu(), "starten")
+    assert z["phase"] == "aus" and not aktionen and "mindestens zwei" in meldung
+
+
+def test_plan_passt_sich_an_spaeter_gekoppelte_fuehler_an():
+    D = _fuehler_setzen(_mit_fuehlern(_sieben_thermostate()), 4)
+    z, _, _ = messung.schritt(D, messung.neu(), "starten")
+    assert len(z["runden"][0]["positionen"]) == 4 and z["plan_fuehler"] == 4
+    z = _zuordnen(z, FUEHLER[:2])
+    zugeordnet = {(p["hk"], p["seite"]): p["fuehler"] for p in z["runden"][0]["positionen"] if p["fuehler"]}
+    # zwei weitere Fühler gekoppelt → Plan für 6, die schon angebrachten behalten ihre Stelle
+    _fuehler_setzen(D, 6)
+    z, meldung = messung.anpassen(D, z)
+    assert meldung and "6 Anlegefühler" in meldung
+    pos = z["runden"][0]["positionen"]
+    assert len(pos) == 6 and z["phase"] == "zuordnung" and z["plan_fuehler"] == 6
+    assert {(p["hk"], p["seite"]): p["fuehler"] for p in pos if p["fuehler"]} == zugeordnet
+    assert len(z["runden"][0]["alle_positionen"]) == 6
+    # die neuen Fühler lassen sich danach ganz normal zuordnen
+    z = _zuordnen(z, FUEHLER[2:6])
+    assert z["phase"] == "bereit"
+    # nichts zu tun, solange sich die Zahl nicht ändert – und nie nach dem Start der Messung
+    assert messung.anpassen(D, z)[1] is None
+    z, _, _ = messung.schritt(D, z, "weiter")
+    _fuehler_setzen(D, 7)
+    assert messung.anpassen(D, z)[1] is None
+
+
 def _reihe(D, eid, abschnitte):
     """5-Minuten-Werte für eine Entität: [(von, bis, wert)]."""
     zeilen = D.fuenf.setdefault(eid, [])

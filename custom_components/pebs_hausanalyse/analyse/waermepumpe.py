@@ -17,7 +17,7 @@ from .basis import (
     regression,
     wert_um,
 )
-from .energie import geraete_ids, gesamtverbrauch, wallbox
+from .energie import geraete_ids, gesamtverbrauch, ladetage
 
 KEY = "waermepumpe"
 
@@ -216,7 +216,6 @@ def analysieren(D: Daten) -> Bereich:
         )
 
     # --- Plausibilität: ISG-Strom vs. echter Zähler, Energiebilanz
-    s30, e30 = D.tagesbeginn(letzte30[0]), D.tagesbeginn(D.heute)
     isg30 = _summe(z30["e_h"], z30["e_ww"])
     mess30 = z30["e_mess"]
     w30 = _summe(z30["w_h"], z30["w_ww"])
@@ -226,25 +225,53 @@ def analysieren(D: Daten) -> Bereich:
                    text=f"{de(isg30, 0)} / {de(mess30, 0)} kWh", symbol="mdi:meter-electric")
         B.kpi["strom_abweichung"] = abw
         if abs(abw) > 0.25:
+            D.meta.setdefault("unsicher", set()).add("wp_strom")
             saetze = []
-            gesamt = gesamtverbrauch(D, s30, e30)
-            if gesamt:
-                anderes = (wallbox(D, s30, e30) or 0) + sum(D.summe(e, s30, e30) or 0 for e in geraete_ids(D).values())
-                rest_isg = gesamt - isg30 - anderes
-                rest_mess = gesamt - mess30 - anderes
-                if rest_isg < 0 <= rest_mess:
+            # Bilanz nur an Tagen ohne Autoladen: Ladezähler buchen oft verspätet und machen die Tagesbilanz unbrauchbar
+            lade = ladetage(D, letzte30)
+            ohne = [t for t in letzte30 if t not in lade]
+            bilanz = []
+            for t in ohne:
+                s_t, e_t = D.tagesbeginn(t), D.tagesbeginn(t + dt.timedelta(days=1))
+                g = gesamtverbrauch(D, s_t, e_t)
+                x = daten.get(t) or {}
+                isg_t, mess_t = isg_strom(x), x.get("e_mess")
+                if g and isg_t is not None and mess_t is not None:
+                    geraete = sum(D.summe(e, s_t, e_t) or 0 for e in geraete_ids(D).values())
+                    bilanz.append((g, isg_t, mess_t, geraete))
+            if len(bilanz) >= 3:
+                n = len(bilanz)
+                g_m = sum(b[0] for b in bilanz) / n
+                isg_m = sum(b[1] for b in bilanz) / n
+                mess_m = sum(b[2] for b in bilanz) / n
+                ger_m = sum(b[3] for b in bilanz) / n
+                rest_isg, rest_mess = g_m - isg_m - ger_m, g_m - mess_m - ger_m
+                # Untergrenze für alles Übrige: halber Durchschnittshaushalt ohne die einzeln gemessenen Geräte
+                minimum = max(2.0, V.stromspiegel(int(D.c("personen", 4) or 4)) / 365 * 0.5 - ger_m)
+                ohne_auto = f"An {n} Tagen ohne Autoladen" if len(ohne) < len(letzte30) else f"In den letzten {n} Tagen"
+                if rest_isg < minimum <= rest_mess:
                     saetze.append(
-                        f"Laut Netz, PV und Akku hat das ganze Haus in 30 Tagen {de(gesamt, 0)} kWh verbraucht. Mit dem Wert der Steuerung "
-                        f"bliebe für alle übrigen Verbraucher nichts übrig ({de(rest_isg, 0)} kWh) – die Steuerung zeigt zu viel an."
+                        f"{ohne_auto} hat das Haus laut Netz, PV und Akku im Mittel {de(g_m)} kWh am Tag verbraucht, die Wärmepumpe "
+                        f"laut Steuerung {de(isg_m)} kWh, laut Zähler {de(mess_m)} kWh. Mit dem Wert der Steuerung blieben für alles "
+                        f"andere nur {de(rest_isg)} kWh am Tag – weniger, als ein Haushalt allein mit Kühlschrank, Router und Standby braucht. "
+                        "Die Steuerung zeigt also zu viel an."
                     )
-                elif rest_mess < 0 <= rest_isg:
-                    saetze.append("Mit dem Zählerwert ginge die Energiebilanz des Hauses nicht auf – der Zähler misst zu viel.")
+                elif rest_mess < minimum <= rest_isg:
+                    saetze.append(
+                        f"{ohne_auto} blieben mit dem Zählerwert für alles andere nur {de(rest_mess)} kWh am Tag – der Zähler misst "
+                        "vermutlich zu viel (oder doppelt)."
+                    )
+                elif rest_isg < minimum and rest_mess < minimum:
+                    saetze.append(
+                        f"{ohne_auto} geht die Bilanz mit keinem der beiden Werte auf – vermutlich misst auch der Netzzähler nicht alles."
+                    )
             cop_mess = _cop(w30, mess30, 10)
             if cop_mess and cop_mess > (5.5 if luft else 6.5):
                 saetze.append(
-                    f"Mit dem gemessenen Strom ergäbe sich eine Arbeitszahl von {de(cop_mess, 1)} – für eine "
-                    f"{'Luft-' if luft else ''}Wärmepumpe im Winter unrealistisch hoch. Dann sind auch die Wärmemengen der Steuerung zu hoch "
-                    "(die Steuerung schätzt sie, sie misst sie nicht)."
+                    f"Mit dem gemessenen Strom und den Wärmemengen der Steuerung ergäbe sich eine Arbeitszahl von {de(cop_mess, 1)} – "
+                    f"für eine {'Luft-' if luft else ''}Wärmepumpe im Winter unrealistisch. Am wahrscheinlichsten schätzt die Steuerung "
+                    "auch die Wärme zu hoch (sie misst sie nicht). Möglich ist aber auch, dass der Zähler nicht alles erfasst "
+                    "(z. B. eine der drei Phasen oder einen Heizstab an eigener Sicherung)."
                 )
             B.neu(
                 "messung_plausibel", "warnung", "Strommessungen der Wärmepumpe passen nicht zusammen",
@@ -252,7 +279,7 @@ def analysieren(D: Daten) -> Bereich:
                 warum=" ".join(saetze) or "Einer der beiden Werte stimmt nicht.",
                 tipp="Echte Arbeitszahlen gibt es nur mit Wärmemengenzähler. Bis dahin vergleicht die Analyse vor allem mit euren eigenen "
                 "Vortagen – Trends (besser/schlechter) bleiben aussagekräftig. Beim Stromzähler prüfen, ob alle Phasen der Wärmepumpe "
-                "erfasst sind.",
+                "(und ein eventueller Heizstab) erfasst sind.",
                 werte={"steuerung_kwh": isg30, "zaehler_kwh": mess30, "cop_mit_zaehler": cop_mess},
                 symbol="mdi:scale-unbalanced",
             )
@@ -313,8 +340,10 @@ def analysieren(D: Daten) -> Bereich:
         ueber, spreiz = [], []
         for z in vor:
             mitte = z.start + dt.timedelta(minutes=2, seconds=30)
-            if wert_um(verd, mitte) != 1.0 or (ww and wert_um(ww, mitte) == 1.0) or (abt and wert_um(abt, mitte) == 1.0):
+            if wert_um(verd, mitte) != 1.0 or (abt and wert_um(abt, mitte) == 1.0):
                 continue
+            if ww and any(wert_um(ww, mitte - dt.timedelta(minutes=m)) == 1.0 for m in (0, 5, 10, 15)):
+                continue  # Warmwasser und die Minuten danach (Restwärme im Vorlauf) zählen nicht
             if z.mittel is None:
                 continue
             s = soll.get(z.start)
@@ -384,7 +413,9 @@ def analysieren(D: Daten) -> Bereich:
                 "warmwasser_hoch", "hinweis", "Warmwasser braucht viel Energie",
                 f"Für Warmwasser gingen im Mittel {de(ww_tag, 1)} kWh Wärme am Tag drauf – rund {de(ww_tag / ref, 1)}-mal so viel "
                 f"wie der Rechenwert für {de(flaeche, 0)} m².",
-                warum="Mögliche Gründe: " + aufzaehlung(gruende) + ".",
+                warum="Mögliche Gründe: " + aufzaehlung(gruende) + "."
+                + (" Vorsicht: Die Wärmemengen schätzt die Steuerung – laut Plausibilitätsprüfung eher zu hoch, der echte Wert "
+                   "kann deutlich niedriger sein." if "wp_strom" in D.meta.get("unsicher", ()) else ""),
                 tipp="Zirkulation per Zeitprogramm nur morgens/abends laufen lassen, Speichertemperatur so niedrig wie hygienisch "
                 "möglich (Legionellen-Schutz beachten).",
                 quelle=V.WARMWASSER_QUELLE,
@@ -420,7 +451,9 @@ def analysieren(D: Daten) -> Bereich:
                 f"Heizkosten-Vergleich: {kat}",
                 f"Die Wärmepumpe braucht {quelle_text} {de(strom_jahr, 0)} kWh Strom, das sind {de(je_m2, 0)} kWh je m². "
                 "Im Heizspiegel gilt für Einfamilienhäuser mit Wärmepumpe: bis 20 niedrig, bis 36 mittel, bis 82 erhöht.",
-                warum="Der Heizspiegel vergleicht Abrechnungen vieler Häuser aller Baujahre (Heizung und Warmwasser zusammen).",
+                warum="Der Heizspiegel vergleicht Abrechnungen vieler Häuser aller Baujahre (Heizung und Warmwasser zusammen)."
+                + (" Gerechnet mit dem Stromzähler der Wärmepumpe; solange Zähler und Steuerung nicht zusammenpassen (siehe dort), "
+                   "ist die Einordnung vorläufig." if "wp_strom" in D.meta.get("unsicher", ()) else ""),
                 quelle=V.HEIZSPIEGEL_QUELLE,
                 symbol="mdi:chart-box-outline",
             )
@@ -432,7 +465,9 @@ def analysieren(D: Daten) -> Bereich:
             f"Seit 1. September Arbeitszahl {de(cop_saison, 2)} (Werte der Steuerung). Im Feldtest des Fraunhofer ISE erreichten "
             f"Luft/Wasser-Wärmepumpen mit Heizkörpern im Mittel {de(V.JAZ_LUFT_HEIZKOERPER, 1)}, alle Luft/Wasser-Anlagen {de(V.JAZ_LUFT_MITTEL, 1)}.",
             warum="Der Feldtest misst mit Wärmemengenzählern übers ganze Jahr; Winterwerte liegen naturgemäß darunter. "
-            "Werte der Steuerung sind geschätzt.",
+            "Werte der Steuerung sind geschätzt."
+            + (" Da Strom laut Steuerung und laut Zähler hier nicht zusammenpassen, ist dieser Vergleich nur grob."
+               if "wp_strom" in D.meta.get("unsicher", ()) else ""),
             quelle=V.JAZ_QUELLE,
             symbol="mdi:chart-line-variant",
         )

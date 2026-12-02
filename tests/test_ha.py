@@ -57,6 +57,9 @@ async def test_einrichtung_erkennt_entitaeten():
         "sensor.evcc_fronius_wattpilot_vehicle_soc": {},
     }.items():
         hass.states.setzen(eid, "1", attr)
+    from types import SimpleNamespace as NS
+
+    hass.registry = {"binary_sensor.k9": NS(platform="zha", area_id="emmas_zimmer", device_id=None, domain="binary_sensor")}
     flow = config_flow.HausanalyseConfigFlow()
     flow.hass = hass
     form = await flow.async_step_user()
@@ -110,6 +113,53 @@ async def test_alle_formulare_bauen():
         assert form["data_schema"].felder == [f.key for f in ABSCHNITTE[name]]
     for f in FELDER.values():
         config_flow._selektor(f)
+
+
+async def test_erkennung_trennt_haus_und_auto():
+    """Autofenster, Schranktüren, NAS-Temperatur und Handy-Akku dürfen nicht als Haus-Entitäten erkannt werden."""
+    from types import SimpleNamespace as NS
+
+    hass = ha_attrappe.FakeHass()
+    hass.registry = {}
+    hass.geraete = {"nas": NS(area_id="geraeteraum")}
+
+    def dazu(eid: str, zustand: str, attr: dict, platform: str = "zha", area: str | None = "wohnzimmer", device: str | None = None) -> None:
+        hass.states.setzen(eid, zustand, attr)
+        hass.registry[eid] = NS(platform=platform, area_id=area, device_id=device, domain=eid.split(".")[0])
+
+    dazu("binary_sensor.k3", "off", {"device_class": "opening", "friendly_name": "K3 WZ Terrassentür Opening"})
+    dazu("binary_sensor.k1", "off", {"device_class": "opening", "friendly_name": "K1 Partyraum Fenster"})
+    dazu("binary_sensor.k7", "off", {"device_class": "opening", "friendly_name": "K7 DG-Pit KS-Tür rechts Öffnung"})
+    dazu("binary_sensor.mg_zs_ev_window_front_left", "off", {"device_class": "window"}, platform="mg_saic", area=None)
+    dazu("binary_sensor.tankstelle_status", "on", {"device_class": "opening", "friendly_name": "Tankstelle Fenster"}, area=None)
+    dazu("sensor.b_home_temperatur", "44", {"device_class": "temperature", "unit_of_measurement": "°C"},
+         platform="synology_dsm", area=None, device="nas")
+    dazu("sensor.tl3_bad_temperatur", "19.6", {"device_class": "temperature", "unit_of_measurement": "°C"}, area="bad")
+    dazu("sensor.handycorinna_battery_health", "90", {}, platform="mobile_app", area=None)
+    dazu("sensor.auto_mg_zs_ev_battery_health_estimated", "92", {}, platform="template", area=None)
+    dazu("sensor.evcc_fronius_wattpilot_vehicle_odometer", "77957", {"state_class": "measurement"}, platform="evcc_intg")
+    dazu("sensor.mg_zs_ev_mileage", "78040", {"device_class": "distance", "state_class": "total_increasing",
+                                              "friendly_name": "KM-Stand"}, platform="mg_saic", area=None)
+    dazu("sensor.shellypro3em_total_active_energy", "103.2", {"device_class": "energy", "friendly_name": "WP Strom Bezug kWh"},
+         platform="shelly")
+    dazu("sensor.shellypro3em_total_active_returned_energy", "4559.2",
+         {"device_class": "energy", "friendly_name": "WP Strom Einspeisung kWh"}, platform="shelly")
+    dazu("sensor.shellypro3em_phase_a_active_power", "-170", {"device_class": "power", "friendly_name": "WP Strom Phase A W"},
+         platform="shelly")
+    dazu("sensor.shellypro3em_total_active_power", "-516", {"device_class": "power", "friendly_name": "WP Strom Power W"},
+         platform="shelly")
+    dazu("sensor.pv_smartmeter_wirkleistung", "1.8", {"device_class": "power", "friendly_name": "PVSM Wirkleistung (kW)"},
+         platform="fronius")
+    dazu("sensor.pv_gen24_fehlermeldung", "ok", {"device_class": "enum"}, platform="fronius")
+    v = await __import__("pebs_hausanalyse.erkennung", fromlist=["x"]).vorschlaege(hass)
+    assert sorted(v["fenster"]) == ["binary_sensor.k1", "binary_sensor.k3"]
+    assert v["raumfuehler"] == ["sensor.tl3_bad_temperatur"]
+    assert v["auto_gesundheit"] == "sensor.auto_mg_zs_ev_battery_health_estimated"
+    assert v["auto_km"] == "sensor.mg_zs_ev_mileage"
+    assert v["wp_strom_messung"] == "sensor.shellypro3em_total_active_returned_energy"
+    assert v["wp_leistung"] == "sensor.shellypro3em_total_active_power"
+    assert v["netz_leistung"] == "sensor.pv_smartmeter_wirkleistung"
+    assert v["wechselrichter_fehler"] == ["sensor.pv_gen24_fehlermeldung"]
 
 
 def test_statistik_zeilen_und_spruenge():

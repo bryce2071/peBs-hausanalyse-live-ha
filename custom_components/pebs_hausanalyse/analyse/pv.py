@@ -5,10 +5,13 @@ from __future__ import annotations
 import datetime as dt
 
 from .basis import Bereich, Daten, aufzaehlung, de, median_oder_none, prozent, zahl
-from .energie import gesamtverbrauch, pv_ids
+from .energie import gesamtverbrauch, pv_ids, pv_jetzt_kw
 
 KEY = "pv"
 OK_WERTE = {"no_error", "no error", "0", "ok", "running", "none", "kein fehler", "normal", "keine", ""}
+# Zustände, die bei wenig Licht normal sind (Fronius: 306 „Power low“, 307 „DC low“, Standby/Nachtbetrieb)
+WENIG_LICHT = ("too_little_dc_power", "too little dc power", "dc_low", "dc low", "power_low", "power low", "standby",
+               "sleep", "night", "nacht", "startup", "starting", "zu wenig dc", "dc-spannung zu gering")
 
 
 def _prognose_des_tages(D: Daten, tag: dt.date) -> float | None:
@@ -100,8 +103,11 @@ def analysieren(D: Daten) -> Bereich:
                 symbol="mdi:solar-panel",
             )
 
+    dunkel = pv_jetzt_kw(D) < 0.3 or D.zustand("sun.sun") == "below_horizon"
     for eid in D.liste("wechselrichter_fehler"):
         zustand = (D.zustand(eid) or "").strip()
+        if dunkel and any(w in zustand.lower() for w in WENIG_LICHT):
+            continue  # bei Dunkelheit/wenig Licht normal
         if zustand.lower() not in OK_WERTE and zustand.lower() not in ("unavailable", "unknown"):
             B.neu(f"fehler_{eid}", "warnung", f"{D.name(eid)}: {zustand}", f"Der Wechselrichter meldet „{zustand}“.",
                   tipp="Fehlercode in Solarweb bzw. im Handbuch nachschlagen.", symbol="mdi:alert-circle-outline")

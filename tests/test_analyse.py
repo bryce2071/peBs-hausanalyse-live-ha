@@ -63,7 +63,6 @@ def test_gesamtanalyse_findet_typische_auffaelligkeiten():
         "waermepumpe.messung_plausibel",
         "waermepumpe.vorlauf_hoch",
         "waermepumpe.leistung_negativ",
-        "heizung.kalt_Emmas Zimmer",
         "heizung.ziel_hoch_Emmas Zimmer",
         "heizung.batterie_climate.h3",
         "geraete.kuehlschrank_hoch",
@@ -75,12 +74,13 @@ def test_gesamtanalyse_findet_typische_auffaelligkeiten():
     assert erwartet <= gefunden, erwartet - gefunden
     assert erg["status"] == "warnung"
     assert not [b for b in erg["befunde"] if b["titel"] == "Analyse fehlgeschlagen"]
-    # Emmas Ziel von 26 °C ist unrealistisch hoch → nur Hinweis, keine Warnung
-    emma = next(b for b in erg["befunde"] if b["id"] == "heizung.kalt_Emmas Zimmer")
-    assert emma["stufe"] == "hinweis"
-    assert "26,0 °C" in emma["warum"]
+    # Emmas Ziel von 26 °C ist unrealistisch hoch → kein „zu kalt“, sondern „Ziel gewollt?“ mit dem Ist-Wert
+    assert "heizung.kalt_Emmas Zimmer" not in gefunden
+    emma = next(b for b in erg["befunde"] if b["id"] == "heizung.ziel_hoch_Emmas Zimmer")
+    assert emma["stufe"] == "hinweis" and "Erreicht werden gerade" in emma["text"]
     plaus = next(b for b in erg["befunde"] if b["id"] == "waermepumpe.messung_plausibel")
-    assert "nichts übrig" in plaus["warum"] and "unrealistisch" in plaus["warum"]
+    assert "zeigt also zu viel an" in plaus["warum"] and "unrealistisch" in plaus["warum"]
+    assert "Tagen ohne Autoladen" in plaus["warum"]
     assert erg["kpi"]["cop_7_tage"] == pytest.approx(3.9, abs=0.2)
     assert 18 < erg["kpi"]["wp_strom_m2"] < 22
 
@@ -217,3 +217,39 @@ def test_abbrechen_stellt_zurueck():
     z, akt, _ = messung.schritt(D, z, "abbrechen")
     assert z["phase"] == "abgebrochen" and akt == [{"art": "wiederherstellen"}]
     assert messung.ansicht(D, z)["knoepfe"] == ["starten"]
+
+
+def test_wechselrichter_nachts_kein_fehler():
+    from pebs_hausanalyse.analyse.basis import Zustand
+
+    D = hausdaten.bauen()
+    D.zustaende["sensor.wr_fehler"] = Zustand("too_little_dc_power_for_feed_in_operation", {}, D.jetzt)
+    assert not [i for i in ids(motor.analysieren(D)) if i.startswith("pv.fehler_")]
+    D.zustaende["sensor.wr_fehler"] = Zustand("isolation_error", {}, D.jetzt)
+    assert "pv.fehler_sensor.wr_fehler" in ids(motor.analysieren(D))
+
+
+def test_wallbox_gegen_netzzaehler():
+    """Lädt die Wallbox mit 10,3 kW, zeigt der Netzzähler aber nur 7 kW (nachts, Akku leer) → Warnung, Haushalt unsicher."""
+    from pebs_hausanalyse.analyse import energie, strom
+    from pebs_hausanalyse.analyse.basis import Zeile
+
+    D = hausdaten.bauen(cfg={"netz_leistung": "sensor.netz_kw"})
+    wb, netz = [], []
+    t = (D.jetzt - dt.timedelta(days=8)).replace(minute=0, second=0, microsecond=0)
+    while t < D.jetzt.replace(minute=0, second=0, microsecond=0):
+        laedt = t.weekday() in (0, 3) and 1 <= t.hour <= 3
+        wb.append(Zeile(start=t, mittel=10300.0 if laedt else 0.0))
+        netz.append(Zeile(start=t, mittel=7000.0 if laedt else 900.0))
+        t += dt.timedelta(hours=1)
+    D.stunden["sensor.wallbox_kw"] = wb
+    D.stunden["sensor.netz_kw"] = netz
+    erg = strom.wallbox_gegen_netz(D)
+    assert erg and erg["stunden"] >= 4 and erg["wallbox_w"] == pytest.approx(10300)
+    alles = motor.analysieren(D)
+    assert "strom.wallbox_netz" in ids(alles)
+    hh = next(b for b in alles["befunde"] if b["id"] == "strom.haushalt_vergleich")
+    assert "unsicher" in hh["titel"]
+    # Ladetage kommen aus der Ladeleistung
+    tage = [D.heute - dt.timedelta(days=i) for i in range(1, 8)]
+    assert {t.weekday() for t in energie.ladetage(D, tage)} == {0, 3}

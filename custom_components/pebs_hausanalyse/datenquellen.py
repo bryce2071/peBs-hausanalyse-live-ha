@@ -30,7 +30,10 @@ ZAEHLER = ("netz_bezug", "netz_einspeisung", "akku_laden", "akku_entladen", "wp_
            "trockner", "geschirrspueler")
 ZAEHLER_LISTEN = ("pv_energie", "weitere_geraete")
 MESSWERTE = ("aussentemp", "hk_vorlauf_soll", "hk_vorlauf_ist", "wp_vorlauf", "wp_ruecklauf", "ww_temp", "akku_soc",
-             "pv_prognose_heute", "auto_km")
+             "pv_prognose_heute", "auto_km", "wallbox_leistung", "netz_leistung", "wp_leistung")
+MESSWERT_LISTEN = ("pv_leistung",)
+# Zähler mit anderer Größenordnung als kWh: Sprunggrenze je Stunde/Tag entsprechend weiter (Kilometerstand)
+GRENZ_FAKTOR = {"auto_km": 10.0}
 TAGESWERTE = ("aussentemp", "wp_waerme_heizen", "wp_waerme_ww", "wp_strom_heizen", "wp_strom_ww", "wp_strom_messung")
 FUENF = ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "hk_vorlauf_soll", "wp_vorlauf", "wp_ruecklauf")
 VERLAUF_WP = ("verdichter", "abtauen", "wp_ww_betrieb", "wp_sperre")
@@ -56,7 +59,9 @@ def _zeit(wert: Any) -> dt.datetime:
     return dt_util.parse_datetime(str(wert)) or dt_util.utcnow()
 
 
-def zeilen_aus_statistik(roh: list[dict[str, Any]], periode: str, tz: dt.tzinfo, start: dt.datetime) -> tuple[list[Zeile], int]:
+def zeilen_aus_statistik(
+    roh: list[dict[str, Any]], periode: str, tz: dt.tzinfo, start: dt.datetime, faktor: float = 1.0
+) -> tuple[list[Zeile], int]:
     """Statistikzeilen → Zeilen mit bereinigtem Delta. Liefert (Zeilen, Anzahl verworfener Sprünge)."""
     zeilen: list[Zeile] = []
     spruenge = 0
@@ -64,7 +69,7 @@ def zeilen_aus_statistik(roh: list[dict[str, Any]], periode: str, tz: dt.tzinfo,
     vorher_start: dt.datetime | None = None
     tief = 0  # wie oft in Folge der Zähler unter dem letzten gültigen Stand lag
     dauer = PERIODE_DAUER[periode]
-    grenze = SPRUNG_GRENZE[periode]
+    grenze = SPRUNG_GRENZE[periode] * faktor
     for r in sorted(roh, key=lambda x: _zeit(x["start"])):
         beginn = _zeit(r["start"]).astimezone(tz)
         summe = r.get("sum")
@@ -98,7 +103,10 @@ def zeilen_aus_statistik(roh: list[dict[str, Any]], periode: str, tz: dt.tzinfo,
     return zeilen, spruenge
 
 
-async def statistik(hass: HomeAssistant, ids: list[str], start: dt.datetime, ende: dt.datetime, periode: str) -> tuple[dict[str, list[Zeile]], dict[str, int]]:
+async def statistik(
+    hass: HomeAssistant, ids: list[str], start: dt.datetime, ende: dt.datetime, periode: str,
+    faktoren: dict[str, float] | None = None,
+) -> tuple[dict[str, list[Zeile]], dict[str, int]]:
     ids = sorted({i for i in ids if i})
     if not ids:
         return {}, {}
@@ -114,7 +122,7 @@ async def statistik(hass: HomeAssistant, ids: list[str], start: dt.datetime, end
     ergebnis: dict[str, list[Zeile]] = {}
     spruenge: dict[str, int] = {}
     for eid, zeilen in (roh or {}).items():
-        ergebnis[eid], n = zeilen_aus_statistik(list(zeilen), periode, tz, start)
+        ergebnis[eid], n = zeilen_aus_statistik(list(zeilen), periode, tz, start, (faktoren or {}).get(eid, 1.0))
         if n:
             spruenge[eid] = n
     return ergebnis, spruenge
@@ -246,8 +254,11 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
     trv_fuehler = [g["temp"] for g in geschwister.values() if g.get("temp")]
 
     zaehler = _ids(opt, ZAEHLER) + _listen(opt, ZAEHLER_LISTEN)
-    mess = _ids(opt, MESSWERTE) + _listen(opt, ("raumfuehler",)) + trv_fuehler
-    stunden, spruenge = await statistik(hass, zaehler + mess, jetzt - dt.timedelta(days=HISTORIE_TAGE), jetzt, "hour")
+    mess = _ids(opt, MESSWERTE) + _listen(opt, MESSWERT_LISTEN) + _listen(opt, ("raumfuehler",)) + trv_fuehler
+    faktoren = {opt[k]: f for k, f in GRENZ_FAKTOR.items() if opt.get(k)}
+    stunden, spruenge = await statistik(
+        hass, zaehler + mess, jetzt - dt.timedelta(days=HISTORIE_TAGE), jetzt, "hour", faktoren
+    )
     tage, spruenge_tag = await statistik(hass, _ids(opt, TAGESWERTE), jetzt - dt.timedelta(days=TAGE_JAHR), jetzt, "day")
     fuenf, _ = await statistik(hass, _ids(opt, FUENF), jetzt - dt.timedelta(days=FUENF_TAGE), jetzt, "5minute")
     for eid, n in spruenge_tag.items():
@@ -281,7 +292,7 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
 
 
 def zustands_ids(opt: dict[str, Any], geschwister: dict[str, dict[str, str]]) -> list[str]:
-    ids = alle_entitaeten(opt)
+    ids = [*alle_entitaeten(opt), "sun.sun"]
     for g in geschwister.values():
         ids += list(g.values())
     return ids

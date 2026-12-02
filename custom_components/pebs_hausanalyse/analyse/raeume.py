@@ -188,7 +188,9 @@ def analysieren(D: Daten) -> Bereich:
                     vorher = wert_um(soll_reihe, v - dt.timedelta(seconds=1))
                     if vorher is not None and abs(w - vorher) >= 0.5:
                         aenderung = (v, vorher, w)
-            if diff <= -1.0 and dauerhaft_kalt and soll >= 16:
+            # Ein unrealistisch hohes Ziel (≥ 24 °C) bei behaglicher Raumtemperatur ist kein „zu kalt“ – dafür gibt es „Ziel gewollt?“
+            ziel_unrealistisch = soll >= 24 and ist >= 19.5
+            if diff <= -1.0 and dauerhaft_kalt and soll >= 16 and not ziel_unrealistisch:
                 zu_kalt_jetzt += 1
                 gruende = []
                 stufe = "warnung" if diff <= -2.0 else "hinweis"
@@ -253,9 +255,15 @@ def analysieren(D: Daten) -> Bereich:
                 )
                 status = stufe
             if soll >= 24:
+                erreicht = ""
+                if diff <= -1.0:
+                    erreicht = f" Erreicht werden gerade {de(ist)} °C – das Ventil steht deshalb dauernd offen."
+                    if hk_delta is not None and hk_delta <= 1.0:
+                        erreicht += (" Auffällig: Das Thermostat am Heizkörper misst kaum mehr als der Raum – "
+                                     "das warme Wasser scheint dort nicht richtig anzukommen (die Heizkörper-Messung klärt das).")
                 B.neu(
                     f"ziel_hoch_{name}", "hinweis", f"{name}: Ziel {de(soll)} °C – gewollt?",
-                    f"Für {name} ist {de(soll)} °C eingestellt.",
+                    f"Für {name} ist {de(soll)} °C eingestellt.{erreicht}",
                     warum=f"Jedes Grad mehr kostet rund {V.PROZENT_JE_GRAD} % mehr Heizenergie. Mit Heizkörpern und niedriger Vorlauftemperatur "
                     "wird so ein hohes Ziel oft gar nicht erreicht – der Heizkörper läuft dann dauernd voll.",
                     tipp="Wenn es nicht bewusst so gewollt ist: Ziel auf 20–22 °C stellen.",

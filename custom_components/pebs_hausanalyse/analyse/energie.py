@@ -118,3 +118,41 @@ def pv_spitze_kw(D: Daten, tage: int = 30) -> float | None:
             if z.delta is not None:
                 je_stunde[z.start] = je_stunde.get(z.start, 0.0) + z.delta
     return max(je_stunde.values()) if je_stunde else None
+
+
+def stunden_leistung(D: Daten, eid: str | None, start: dt.datetime, ende: dt.datetime) -> dict[dt.datetime, float]:
+    """Mittlere Leistung je Stunde in W (die Statistik wird beim Abruf schon in W umgerechnet)."""
+    if not eid:
+        return {}
+    return {z.start: z.mittel for z in D.stundenzeilen(eid, start, ende) if z.mittel is not None}
+
+
+def ladestunden(D: Daten, start: dt.datetime, ende: dt.datetime) -> set[dt.datetime] | None:
+    """Stunden, in denen die Wallbox geladen hat (aus ihrer Leistung). None, wenn es dafür keine Daten gibt."""
+    leistung = stunden_leistung(D, D.c("wallbox_leistung"), start, ende)
+    if not leistung:
+        return None
+    return {t for t, w in leistung.items() if w > 150}
+
+
+def ladetage(D: Daten, tage: list[dt.date]) -> set[dt.date]:
+    """Tage, an denen das Auto geladen wurde.
+
+    Die Ladezähler (Wallbox-Cloud, evcc) buchen einen Ladevorgang oft erst an seinem Ende auf einmal – über Mitternacht
+    landet er dann am Folgetag. Deshalb zählt die Ladeleistung; ohne sie der Zähler an diesem oder dem nächsten Tag.
+    """
+    if not D.c("wallbox_energie") and not D.c("wallbox_leistung"):
+        return set()
+    ergebnis: set[dt.date] = set()
+    for tag in tage:
+        s, e = D.tagesbeginn(tag), D.tagesbeginn(tag + dt.timedelta(days=1))
+        stunden = ladestunden(D, s, e)
+        if stunden is not None and len(D.stundenzeilen(D.c("wallbox_leistung"), s, e)) >= 12:
+            if stunden:
+                ergebnis.add(tag)
+            continue
+        heute = wallbox(D, s, e) or 0.0
+        morgen = wallbox(D, e, D.tagesbeginn(tag + dt.timedelta(days=2))) or 0.0
+        if heute > 0.5 or morgen > 0.5:
+            ergebnis.add(tag)
+    return ergebnis

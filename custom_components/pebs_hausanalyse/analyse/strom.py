@@ -11,7 +11,10 @@ from .energie import (
     geraete_ids,
     gesamtverbrauch,
     haushalt,
+    ladestunden,
+    ladetage,
     preis,
+    stunden_leistung,
     summe_ids,
     tag_gesamt,
     typisch_bis_jetzt,
@@ -27,6 +30,46 @@ KEY = "strom"
 def _tag(D: Daten, tag: dt.date) -> tuple[dt.datetime, dt.datetime]:
     s = D.tagesbeginn(tag)
     return s, s + dt.timedelta(days=1)
+
+
+def wallbox_gegen_netz(D: Daten) -> dict[str, float] | None:
+    """Zieht die Wallbox mehr, als der Netzzähler fürs ganze Haus zeigt (ohne PV, Akku leer)? Dann misst einer falsch.
+
+    Liefert Mittelwerte der auffälligen Ladestunden der letzten 7 Tage oder None.
+    """
+    wb_id, netz_id = D.c("wallbox_leistung"), D.c("netz_leistung")
+    if not wb_id or not netz_id:
+        return None
+    s7 = D.tagesbeginn(D.heute - dt.timedelta(days=7))
+    wb = stunden_leistung(D, wb_id, s7, D.jetzt)
+    netz = stunden_leistung(D, netz_id, s7, D.jetzt)
+    pv: dict[dt.datetime, float] = {}
+    for eid in D.liste("pv_leistung"):
+        for t, w in stunden_leistung(D, eid, s7, D.jetzt).items():
+            pv[t] = pv.get(t, 0.0) + max(0.0, w)
+    akku: dict[dt.datetime, float] = {}
+    if D.c("akku_entladen"):
+        for z in D.stundenzeilen(D.c("akku_entladen"), s7, D.jetzt):
+            if z.delta is not None:
+                akku[z.start] = z.delta * 1000  # kWh in einer Stunde ≈ mittlere W
+    wp = stunden_leistung(D, D.c("wp_leistung"), s7, D.jetzt)
+    laden = [(t, w) for t, w in wb.items() if w >= 2000 and t in netz]
+    if len(laden) < 2:
+        return None
+    auffaellig = []
+    for t, w in laden:
+        verfuegbar = netz[t] + pv.get(t, 0.0) + akku.get(t, 0.0)
+        if w > verfuegbar * 1.05 + 300:
+            auffaellig.append((t, w, netz[t], verfuegbar, abs(wp.get(t, 0.0))))
+    if len(auffaellig) < 2 or len(auffaellig) < 0.5 * len(laden):
+        return None
+    wb_m = mittel([a[1] for a in auffaellig]) or 0.0
+    netz_m = mittel([a[2] for a in auffaellig]) or 0.0
+    wp_m = mittel([a[4] for a in auffaellig]) or 0.0
+    # sichtbarer Anteil der Wallbox: was der Zähler über WP und ~300 W Grundlast hinaus zeigt
+    sichtbar = max(0.0, min(1.0, (mittel([a[3] for a in auffaellig]) - wp_m - 300) / wb_m)) if wb_m else 0.0
+    return {"stunden": len(auffaellig), "ladestunden": len(laden), "wallbox_w": wb_m, "netz_w": netz_m,
+            "wp_w": wp_m, "sichtbar": sichtbar}
 
 
 def _treiber(D: Daten, tag: dt.date, vergleichstage: list[dt.date]) -> list[tuple[str, float, str]]:
@@ -140,25 +183,58 @@ def analysieren(D: Daten) -> Bereich:
                 symbol="mdi:chart-line",
             )
 
-    # --- Haushaltsstrom (ohne WP und Wallbox) vs. Stromspiegel
-    hh_tage = []
-    for i in range(1, 31):
-        s, e = _tag(D, D.heute - dt.timedelta(days=i))
-        hh_tage.append(haushalt(D, s, e))
+    # --- Wallbox gegen Netzzähler: sieht der Hauszähler das Laden vollständig?
+    unsicher = D.meta.setdefault("unsicher", set())
+    wn = wallbox_gegen_netz(D)
+    if wn:
+        unsicher.add("netz")
+        B.neu(
+            "wallbox_netz", "warnung", "Netzzähler sieht weniger, als die Wallbox lädt",
+            f"In {wn['stunden']} Ladestunden der letzten 7 Tage lud die Wallbox im Mittel mit {de(wn['wallbox_w'] / 1000, 1)} kW, "
+            f"der Netzzähler zeigte fürs ganze Haus aber nur {de(wn['netz_w'] / 1000, 1)} kW – ohne Sonne und mit leerem Akku.",
+            warum="Das geht physikalisch nicht, wenn beide richtig messen und die Wallbox hinter dem Netzzähler hängt. "
+            f"Der Hauszähler sieht nur rund {prozent(wn['sichtbar'])} der Ladeleistung. Dann rechnen Energie-Dashboard, Autarkie, "
+            "das Überschussladen von evcc und diese Analyse mit zu wenig Hausverbrauch – an Ladetagen fehlen schnell 20 kWh und mehr.",
+            tipp="Vom Elektriker prüfen lassen, ob alle drei Phasen (Wallbox und Haus) durch den Fronius Smart Meter laufen und dessen "
+            "Anschlüsse bzw. Stromwandler zur richtigen Phase gehören. Gegenprobe: Zählerstand des Netzbetreiber-Zählers eine Woche lang "
+            "mit dem Netzbezug in Home Assistant vergleichen.",
+            werte={k: round(v, 3) if isinstance(v, float) else v for k, v in wn.items()},
+            symbol="mdi:meter-electric-outline",
+        )
+
+    # --- Haushaltsstrom (ohne WP und Wallbox) vs. Stromspiegel – nur Tage ohne Autoladen
+    tage30 = [D.heute - dt.timedelta(days=i) for i in range(1, 31)]
+    lade = ladetage(D, tage30)
+    ohne = [t for t in tage30 if t not in lade]
+    basis_tage = ohne if len(ohne) >= 5 else tage30
+    hh_tage = [haushalt(D, *_tag(D, t)) for t in basis_tage]
     hh_mittel = mittel(hh_tage)
     personen = int(D.c("personen", 4) or 4)
-    if hh_mittel is not None and len([x for x in hh_tage if x is not None]) >= 7:
+    if hh_mittel is not None and len([x for x in hh_tage if x is not None]) >= 5:
         jahr = hh_mittel * 365
         ref = V.stromspiegel(personen)
+        basis_text = f" (aus {len(basis_tage)} Tagen ohne Autoladen)" if basis_tage is ohne and lade else ""
+        unsicher_text = ""
+        if "wp_strom" in unsicher or "netz" in unsicher:
+            welche = [t for k, t in (("wp_strom", "Wärmepumpen-Strom"), ("netz", "Netzzähler")) if k in unsicher]
+            unsicher_text = (f" Vorsicht: Die Messung von {aufzaehlung(welche)} ist unstimmig (siehe dort) – der Wert ist deshalb unsicher.")
         B.kennzahl("haushalt_jahr", "Haushaltsstrom aufs Jahr", jahr, "kWh", 0, symbol="mdi:home-outline",
-                   vergleich=f"ähnliche Haushalte Ø {de(ref, 0)} kWh")
+                   vergleich=f"ähnliche Haushalte Ø {de(ref, 0)} kWh" + (" · unsicher" if unsicher_text else ""))
         B.kpi["haushaltsstrom_jahr"] = jahr
         if jahr < 0:
             pass
+        elif unsicher_text:
+            B.neu(
+                "haushalt_vergleich", "info", "Haushaltsstrom: Vergleich noch unsicher",
+                f"Ohne Wärmepumpe und Wallbox hochgerechnet {de(jahr, 0)} kWh/Jahr{basis_text} – ähnliche Haushalte "
+                f"({personen} Personen, Einfamilienhaus) Ø {de(ref, 0)} kWh.{unsicher_text}",
+                quelle=V.STROMSPIEGEL_QUELLE,
+                symbol="mdi:scale-balance",
+            )
         elif jahr > ref * 1.3:
             B.neu(
                 "haushalt_hoch", "hinweis", "Haushaltsstrom über dem Durchschnitt",
-                f"Ohne Wärmepumpe und Wallbox braucht ihr hochgerechnet {de(jahr, 0)} kWh im Jahr. "
+                f"Ohne Wärmepumpe und Wallbox braucht ihr hochgerechnet {de(jahr, 0)} kWh im Jahr{basis_text}. "
                 f"{personen}-Personen-Haushalte im Einfamilienhaus brauchen im Schnitt {de(ref, 0)} kWh.",
                 warum="Typische Ursachen: alte Kühlgeräte, Geräte im Dauerbetrieb (Server, Aquarium, Pumpen), viel Trocknen.",
                 tipp="Die Liste der Haushaltsgeräte und die Grundlast zeigen, wo es herkommt.",
@@ -171,7 +247,7 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 "haushalt_vergleich", "info",
                 "Haushaltsstrom " + lage,
-                f"Ohne Wärmepumpe und Wallbox hochgerechnet {de(jahr, 0)} kWh/Jahr – ähnliche Haushalte ({personen} Personen, Einfamilienhaus) Ø {de(ref, 0)} kWh.",
+                f"Ohne Wärmepumpe und Wallbox hochgerechnet {de(jahr, 0)} kWh/Jahr{basis_text} – ähnliche Haushalte ({personen} Personen, Einfamilienhaus) Ø {de(ref, 0)} kWh.",
                 quelle=V.STROMSPIEGEL_QUELLE,
                 symbol="mdi:scale-balance",
             )
@@ -179,9 +255,12 @@ def analysieren(D: Daten) -> Bereich:
     # --- Grundlast: nachts 1–5 Uhr, ohne WP und Wallbox
     def nacht_minimum(tag: dt.date) -> float | None:
         s = D.tagesbeginn(tag)
+        laden = ladestunden(D, s, s + dt.timedelta(hours=6)) or set()
         werte = []
         for h in range(1, 5):
             a = s + dt.timedelta(hours=h)
+            if a in laden:
+                continue  # Ladezähler buchen oft erst am Ende – die Stunde wäre verfälscht
             werte.append(haushalt(D, a, a + dt.timedelta(hours=1)))
         werte = [w for w in werte if w is not None and w >= 0]
         return min(werte) * 1000 if werte else None

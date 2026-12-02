@@ -315,8 +315,9 @@ def installieren() -> None:
            NumberSelectorMode=StrEnum("NumberSelectorMode", {"BOX": "box"}), TextSelector=_Selektor, TextSelectorConfig=_Konfig,
            EntitySelector=_Selektor, EntitySelectorConfig=_Konfig)
     _modul("homeassistant.helpers.device_registry", DeviceEntryType=DeviceEntryType, DeviceInfo=DeviceInfo,
-           async_get=lambda hass: types.SimpleNamespace(async_get=lambda _id: None))
-    _modul("homeassistant.helpers.entity_registry", async_get=lambda hass: types.SimpleNamespace(async_get=lambda _eid: None),
+           async_get=lambda hass: types.SimpleNamespace(async_get=lambda _id: getattr(hass, "geraete", {}).get(_id)))
+    _modul("homeassistant.helpers.entity_registry",
+           async_get=lambda hass: types.SimpleNamespace(async_get=lambda _eid: getattr(hass, "registry", {}).get(_eid)),
            async_entries_for_device=lambda reg, device_id: [])
     _modul("homeassistant.helpers.area_registry", async_get=lambda hass: types.SimpleNamespace(
         async_get_area=lambda _id: None, async_list_areas=lambda: []))

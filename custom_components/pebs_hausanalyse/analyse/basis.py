@@ -8,6 +8,7 @@ So lässt sich alles mit Testdaten prüfen.
 from __future__ import annotations
 
 import datetime as dt
+from bisect import bisect_left
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -286,6 +287,21 @@ class Daten:
     geschwister: dict[str, dict[str, str]] = field(default_factory=dict)  # Thermostat → {"temp", "komfort", …}
     messung: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)  # z. B. Zählersprünge je Entität
+    _index: dict[tuple[int, str], list[dt.datetime]] = field(default_factory=dict, repr=False, compare=False)
+
+    def _ausschnitt(self, quelle: dict[str, list[Zeile]], eid: str, start: dt.datetime, ende: dt.datetime) -> list[Zeile]:
+        """Zeilen eines Zeitraums – per binärer Suche, denn die Analyse fragt dieselben Reihen tausendfach ab."""
+        zeilen = quelle.get(eid) or []
+        if not zeilen:
+            return []
+        schluessel = (id(quelle), eid)
+        idx = self._index.get(schluessel)
+        if idx is None or len(idx) != len(zeilen) or idx[0] is not zeilen[0].start or idx[-1] is not zeilen[-1].start:
+            idx = [z.start for z in zeilen]
+            if any(idx[i] > idx[i + 1] for i in range(len(idx) - 1)):
+                return [z for z in zeilen if start <= z.start < ende]
+            self._index[schluessel] = idx
+        return zeilen[bisect_left(idx, start):bisect_left(idx, ende)]
 
     # ------------------------------------------------------------ Zeit
 
@@ -357,18 +373,16 @@ class Daten:
         """Summe der Stunden-Deltas eines Zählers im Zeitraum (None, wenn zu wenige Stunden Daten haben)."""
         if not eid:
             return None
-        zeilen = self.stunden.get(eid)
-        if not zeilen:
+        if not self.stunden.get(eid):
             return None
         gesamt = 0.0
         mit = 0
         soll = 0
-        for z in zeilen:
-            if start <= z.start < ende:
-                soll += 1
-                if z.delta is not None:
-                    gesamt += z.delta
-                    mit += 1
+        for z in self._ausschnitt(self.stunden, eid, start, ende):
+            soll += 1
+            if z.delta is not None:
+                gesamt += z.delta
+                mit += 1
         stunden_im_zeitraum = max(1, int(round((min(ende, self.jetzt) - start).total_seconds() / 3600)))
         if mit == 0 or mit < abdeckung * min(stunden_im_zeitraum, max(soll, 1)):
             return None
@@ -397,14 +411,14 @@ class Daten:
     def mittelwert(self, eid: str | None, start: dt.datetime, ende: dt.datetime) -> float | None:
         if not eid:
             return None
-        return mittel(z.mittel for z in self.stunden.get(eid, []) if start <= z.start < ende)
+        return mittel(z.mittel for z in self._ausschnitt(self.stunden, eid, start, ende))
 
     def tag_mittel(self, eid: str | None, tag: dt.date) -> float | None:
         if not eid:
             return None
         start = self.tagesbeginn(tag)
         ende = start + dt.timedelta(days=1)
-        werte = [z.mittel for z in self.stunden.get(eid, []) if start <= z.start < ende and z.mittel is not None]
+        werte = [z.mittel for z in self._ausschnitt(self.stunden, eid, start, ende) if z.mittel is not None]
         if len(werte) >= 12:
             return sum(werte) / len(werte)
         for z in self.tage.get(eid, []):
@@ -417,7 +431,7 @@ class Daten:
             return None
         start = self.tagesbeginn(tag)
         ende = start + dt.timedelta(days=1)
-        werte = [z.maximum for z in self.stunden.get(eid, []) if start <= z.start < ende and z.maximum is not None]
+        werte = [z.maximum for z in self._ausschnitt(self.stunden, eid, start, ende) if z.maximum is not None]
         if werte:
             return max(werte)
         for z in self.tage.get(eid, []):
@@ -443,13 +457,13 @@ class Daten:
         if not eid:
             return []
         ende = ende or self.jetzt + dt.timedelta(hours=1)
-        return [z for z in self.stunden.get(eid, []) if start <= z.start < ende]
+        return self._ausschnitt(self.stunden, eid, start, ende)
 
     def fuenfzeilen(self, eid: str | None, start: dt.datetime, ende: dt.datetime | None = None) -> list[Zeile]:
         if not eid:
             return []
         ende = ende or self.jetzt + dt.timedelta(minutes=5)
-        return [z for z in self.fuenf.get(eid, []) if start <= z.start < ende]
+        return self._ausschnitt(self.fuenf, eid, start, ende)
 
     # ------------------------------------------------------------ Verlauf
 

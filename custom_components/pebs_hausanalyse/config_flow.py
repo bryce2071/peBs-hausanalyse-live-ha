@@ -22,15 +22,17 @@ EINRICHTUNG = ("wohnflaeche", "personen", "baujahr")
 
 def _selektor(f: Feld) -> Any:
     if f.art == "zahl":
-        return selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=f.min if f.min is not None else 0,
-                max=f.max if f.max is not None else 100000,
-                step=f.schritt or 1,
-                unit_of_measurement=f.einheit,
-                mode=selector.NumberSelectorMode.BOX,
-            )
+        # HA prüft die Selektor-Konfiguration streng: None ist für keinen Schlüssel erlaubt
+        # (sonst bricht der Flow mit „400 Bad Request“ ab, ohne Log-Eintrag).
+        konfig = selector.NumberSelectorConfig(
+            min=f.min if f.min is not None else 0,
+            max=f.max if f.max is not None else 100000,
+            step=f.schritt or 1,
+            mode=selector.NumberSelectorMode.BOX,
         )
+        if f.einheit:
+            konfig["unit_of_measurement"] = f.einheit
+        return selector.NumberSelector(konfig)
     if f.art == "bool":
         return selector.BooleanSelector()
     if f.art == "text":

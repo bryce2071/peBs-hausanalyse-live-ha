@@ -96,6 +96,22 @@ async def test_optionen_abschnitte():
     assert all(k in FELDER for k in erg["data"])
 
 
+async def test_alle_formulare_bauen():
+    """Jede Maske muss sich mit gültiger Selektor-Konfiguration aufbauen lassen (Einrichtung + alle Abschnitte)."""
+    flow = config_flow.HausanalyseConfigFlow()
+    flow.hass = ha_attrappe.FakeHass()
+    form = await flow.async_step_user()
+    assert form["type"] == "form" and form["data_schema"].felder == ["wohnflaeche", "personen", "baujahr"]
+    optionen = config_flow.HausanalyseOptionsFlow()
+    optionen.hass = ha_attrappe.FakeHass()
+    optionen.config_entry = ha_attrappe.ConfigEntry(options={})
+    for name in ABSCHNITTE:
+        form = await getattr(optionen, f"async_step_{name}")()
+        assert form["data_schema"].felder == [f.key for f in ABSCHNITTE[name]]
+    for f in FELDER.values():
+        config_flow._selektor(f)
+
+
 def test_statistik_zeilen_und_spruenge():
     t0 = dt.datetime(2026, 12, 1, 0, tzinfo=UTC)
     roh = []

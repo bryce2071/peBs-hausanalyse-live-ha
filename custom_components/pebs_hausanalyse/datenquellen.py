@@ -259,10 +259,10 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
     verl.update(await verlauf(hass, _listen(opt, ("fenster",)), jetzt - dt.timedelta(days=HISTORIE_TAGE), jetzt))
     regler_start = jetzt - dt.timedelta(days=4)
     if messung and messung.get("phase") in ("runde", "umbau"):
-        for runde in messung.get("runden") or []:
-            if runde.get("start") and (s := dt_util.parse_datetime(runde["start"])):
-                if runde is messung["runden"][max(0, messung.get("runde", 1) - 1)]:
-                    regler_start = min(regler_start, s - dt.timedelta(hours=1))
+        runden = messung.get("runden") or []
+        aktuelle = runden[max(0, messung.get("runde", 1) - 1)] if runden else {}
+        if aktuelle.get("start") and (s := dt_util.parse_datetime(aktuelle["start"])):
+            regler_start = min(regler_start, s - dt.timedelta(hours=1))
         regler_start = max(regler_start, jetzt - dt.timedelta(days=8))
     verl.update(await verlauf(hass, thermostate + _listen(opt, ("raumregler",)), regler_start, jetzt, attribute=True))
     vorhersage = await wetter(hass, opt.get("wetter"))

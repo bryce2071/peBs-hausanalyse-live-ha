@@ -211,14 +211,26 @@ class OptionsFlow(_Ablauf):
     config_entry: Any = None
 
 
-class _Selektor:
-    def __init__(self, config: Any = None) -> None:
-        self.config = config
+class _Konfig(dict):
+    """Wie die TypedDicts von HA: ein einfaches dict."""
 
-
-class _Konfig:
     def __init__(self, **werte: Any) -> None:
-        self.werte = werte
+        super().__init__(**werte)
+
+
+class _Selektor:
+    """Prüft wie HA: Konfiguration muss ein dict sein, None-Werte sind ungültig."""
+
+    def __init__(self, config: Any = None) -> None:
+        if config is not None:
+            if not isinstance(config, dict):
+                raise ValueError(f"Selektor-Konfiguration muss ein dict sein: {config!r}")
+            leer = [k for k, v in config.items() if v is None]
+            if leer:
+                raise ValueError(f"Selektor-Konfiguration mit None: {leer}")
+            if "domain" in config and not config["domain"]:
+                raise ValueError("Leere Domain-Liste im EntitySelector")
+        self.config = config
 
 
 class DeviceEntryType(StrEnum):

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from typing import Any
 
 from . import vergleich as V
 from .basis import Bereich, Daten, Zeile, aufzaehlung, de, mittel, prozent
-from .energie import GERAETE_NAMEN, preis, pv_ids
+from .energie import GERAETE_NAMEN, bestes_fenster, preis, stunden_des_tages, ueberschuss_je_stunde, ueberschuss_zeiten
 
 KEY = "geraete"
 
@@ -24,25 +25,43 @@ JE_WOCHE = {
 }
 QUELLEN = {"waschmaschine": V.WASCH_QUELLE, "trockner": V.TROCKNER_QUELLE, "geschirrspueler": V.SPUEL_QUELLE}
 
+# Sonnenstrom: Ein Lauf gilt als verschiebbar, wenn der Überschuss in einem gleich langen Zeitfenster am selben oder
+# nächsten Tag mindestens 80 % davon gedeckt hätte (Rest kurz aus dem Akku). Mit Sonnenstrom lief er, wenn mindestens die
+# Hälfte seines Stroms in Stunden mit Einspeisung fiel.
+DECKUNG = 0.8
+MIT_SONNE = 0.5
+UEBERSCHUSS_TAGE = 14
+
+
+def _stunde(zeit: dt.datetime) -> dt.datetime:
+    return zeit.replace(minute=0, second=0, microsecond=0)
+
 
 def laeufe(zeilen: list[Zeile], schwelle: float, pause_min: float, min_kwh: float, schritt_min: int = 5) -> list[dict[str, Any]]:
-    """Zusammenhängende Läufe eines Geräts aus Verbrauchswerten je Zeitschritt."""
+    """Zusammenhängende Läufe eines Geräts aus Verbrauchswerten je Zeitschritt (mit dem Verbrauch je Stunde)."""
     gefunden: list[dict[str, Any]] = []
     aktuell: dict[str, Any] | None = None
     schritt = dt.timedelta(minutes=schritt_min)
+
+    def buchen(z: Zeile, kwh: float) -> None:
+        assert aktuell is not None
+        aktuell["kwh"] += kwh
+        stunde = _stunde(z.start)
+        aktuell["je_stunde"][stunde] = aktuell["je_stunde"].get(stunde, 0.0) + kwh
+
     for z in zeilen:
         if z.delta is None:
             continue
         if z.delta >= schwelle:
             if aktuell and (z.start - aktuell["ende"]).total_seconds() <= pause_min * 60:
                 aktuell["ende"] = z.start + schritt
-                aktuell["kwh"] += z.delta
             else:
                 if aktuell:
                     gefunden.append(aktuell)
-                aktuell = {"start": z.start, "ende": z.start + schritt, "kwh": z.delta}
+                aktuell = {"start": z.start, "ende": z.start + schritt, "kwh": 0.0, "je_stunde": {}}
+            buchen(z, z.delta)
         elif aktuell and z.start < aktuell["ende"] + dt.timedelta(minutes=pause_min):
-            aktuell["kwh"] += max(0.0, z.delta)
+            buchen(z, max(0.0, z.delta))
     if aktuell:
         gefunden.append(aktuell)
     return [g for g in gefunden if g["kwh"] >= min_kwh]
@@ -57,20 +76,98 @@ def _laeufe_geraet(D: Daten, art: str, eid: str, start: dt.datetime, ende: dt.da
     return laeufe(stunden, p["schwelle"] * 6, 60, p["min_kwh"], schritt_min=60)
 
 
-def _sonnenstunden(D: Daten, start: dt.datetime, ende: dt.datetime) -> set[dt.datetime]:
-    sonnig: set[dt.datetime] = set()
-    je_stunde: dict[dt.datetime, float] = {}
-    for eid in pv_ids(D):
-        for z in D.stundenzeilen(eid, start, ende):
-            if z.delta is not None:
-                je_stunde[z.start] = je_stunde.get(z.start, 0.0) + z.delta
-    for zeit, kwh in je_stunde.items():
-        if kwh >= 1.0:
-            sonnig.add(zeit)
-    for z in D.stundenzeilen(D.c("netz_einspeisung"), start, ende):
-        if z.delta is not None and z.delta >= 0.1:
-            sonnig.add(z.start)
-    return sonnig
+def _laeufe_zeitraum(D: Daten, art: str, eid: str, start: dt.datetime, ende: dt.datetime) -> list[dict[str, Any]]:
+    """Läufe über mehr als 8 Tage: aus den 5-Minuten-Werten, soweit es sie gibt, davor aus den Stundenwerten.
+
+    Aus Stundenwerten verschmelzen Läufe mit kurzer Pause leicht zu einem – die 5-Minuten-Werte trennen sie sauber.
+    """
+    fuenf = D.fuenf.get(eid) or []
+    grenze = min(max(_stunde(fuenf[0].start) + dt.timedelta(hours=1), start), ende) if fuenf else ende
+    gefunden: list[dict[str, Any]] = []
+    if grenze > start:
+        gefunden += _laeufe_geraet(D, art, eid, start, grenze)
+    if ende > grenze:
+        gefunden += _laeufe_geraet(D, art, eid, grenze, ende)
+    return gefunden
+
+
+def _sonnenstrom(D: Daten, B: Bereich, arten: dict[str, str]) -> None:
+    """Liefen Geräte ohne Sonnenstrom, obwohl wirklich genug übrig war?
+
+    Übrig ist nur, was ins Netz ging (siehe ``ueberschuss_je_stunde``) – im Winter brauchen Wärmepumpe, Akku und Haus den
+    wenigen Sonnenstrom selbst, dann gibt es diesen Hinweis nicht. Für jeden Lauf außerhalb des Überschusses wird geprüft,
+    ob ein gleich langes Zeitfenster am selben oder nächsten Tag ihn gedeckt hätte. Der Überschuss wird dabei verbraucht,
+    damit dieselbe Kilowattstunde nicht für mehrere Läufe zählt.
+    """
+    ende = D.tagesbeginn(D.heute)
+    tage = [D.heute - dt.timedelta(days=i) for i in range(UEBERSCHUSS_TAGE, 0, -1)]
+    start = D.tagesbeginn(tage[0])
+    ueber = ueberschuss_je_stunde(D, start, ende)
+    if ueber is None:
+        return
+    stunden = {tag: stunden_des_tages(D, tag) for tag in tage}
+    tage_mit = [tag for tag in tage if bestes_fenster(ueber, stunden[tag], 2)[0] >= 1.0]
+    if len(tage_mit) < 3:
+        return  # an zu wenigen Tagen war genug für einen Lauf übrig – z. B. im Winter
+
+    alle = [(art, lauf) for art, eid in arten.items() if art in LAUF for lauf in _laeufe_zeitraum(D, art, eid, start, ende)]
+    alle.sort(key=lambda x: x[1]["start"])
+    rest = dict(ueber)  # was nach den verschobenen Läufen noch übrig ist
+    zaehlung = {art: {"laeufe": 0, "sonne": 0, "verschiebbar": 0, "kwh": 0.0} for art in LAUF}
+    for art, lauf in alle:
+        z = zaehlung[art]
+        z["laeufe"] += 1
+        mit_sonne = sum(kwh for stunde, kwh in lauf["je_stunde"].items() if stunde in ueber)
+        if mit_sonne >= MIT_SONNE * lauf["kwh"]:
+            z["sonne"] += 1
+            continue
+        laenge = max(1, min(4, math.ceil((lauf["ende"] - lauf["start"]).total_seconds() / 3600 - 0.01)))
+        tag = lauf["start"].astimezone(D.tz).date()
+        beste: tuple[float, list[dt.datetime]] = (0.0, [])
+        for kandidat in (tag, tag + dt.timedelta(days=1)):
+            if kandidat in stunden:
+                fenster = bestes_fenster(rest, stunden[kandidat], laenge)
+                if fenster[0] > beste[0]:
+                    beste = fenster
+        if not beste[1] or beste[0] < DECKUNG * lauf["kwh"]:
+            continue
+        z["verschiebbar"] += 1
+        z["kwh"] += lauf["kwh"] - mit_sonne
+        noch = lauf["kwh"]
+        for stunde in beste[1]:
+            nimm = min(rest.get(stunde, 0.0), noch)
+            if nimm > 0:
+                rest[stunde] -= nimm
+                noch -= nimm
+
+    # „oft ohne Sonnenstrom“: mindestens jeder dritte Lauf hätte verschoben werden können – und mindestens so viele, wie
+    # schon mit Sonne liefen (wer das meiste schon mittags laufen lässt, bekommt keinen Hinweis)
+    auffaellig = {art: z for art, z in zaehlung.items()
+                  if z["verschiebbar"] >= max(2, z["laeufe"] / 3) and z["verschiebbar"] >= z["sonne"]}
+    anzahl = sum(z["verschiebbar"] for z in auffaellig.values())
+    kwh = sum(z["kwh"] for z in auffaellig.values())
+    if anzahl < 3 or kwh < 1.5:
+        return
+    p_bezug = preis(D, "strompreis", 0.35)
+    p_einsp = preis(D, "einspeiseverguetung", 0.08)
+    ersparnis = kwh * max(0.0, p_bezug - p_einsp)
+    eingespeist = D.summe(D.c("netz_einspeisung"), start, ende) or sum(ueber.values())
+    zeiten = ueberschuss_zeiten(D, ueber, tage_mit)
+    wann = f"zwischen {zeiten[0]} und {zeiten[1]} Uhr" if zeiten else "mittags"
+    teile = [f"{GERAETE_NAMEN[art]} ({z['verschiebbar']} von {z['laeufe']} Läufen)" for art, z in auffaellig.items()]
+    B.neu(
+        "ohne_sonne", "hinweis", "Geräte liefen ohne Sonnenstrom, obwohl genug übrig war",
+        f"An {len(tage_mit)} der letzten {UEBERSCHUSS_TAGE} Tage war Sonnenstrom übrig ({de(eingespeist, 0)} kWh gingen ins Netz, "
+        f"meist {wann}). Trotzdem liefen ohne Sonnenstrom, obwohl der Überschuss am selben oder nächsten Tag gereicht hätte: "
+        f"{aufzaehlung(teile)}. Zusammen rund {de(kwh, 1)} kWh bzw. {de(ersparnis, 2)} € in zwei Wochen.",
+        warum=f"Eingespeist bringt eine kWh {de(p_einsp * 100, 0)} ct, aus dem Netz kostet sie {de(p_bezug * 100, 0)} ct – und was "
+        "abends aus dem Akku kommt, fehlt ihm in der Nacht. Gezählt sind nur Läufe, für die wirklich genug übrig war: Was "
+        "Akku, Wärmepumpe oder Auto aufnehmen, ist nicht übrig. Im Winter kommt dieser Hinweis deshalb nicht.",
+        tipp=f"Startzeitvorwahl nutzen: abends befüllen und an Tagen mit guter PV-Prognose so starten, dass das Gerät {wann} läuft.",
+        werte={"tage_mit_ueberschuss": len(tage_mit), "eingespeist_kwh": round(eingespeist, 1), "verschiebbar_kwh": round(kwh, 2),
+               "ersparnis_eur": round(ersparnis, 2), "laeufe": {art: dict(z) for art, z in auffaellig.items()}},
+        symbol="mdi:weather-sunny-alert",
+    )
 
 
 def analysieren(D: Daten) -> Bereich:
@@ -85,16 +182,8 @@ def analysieren(D: Daten) -> Bereich:
     p_bezug = preis(D, "strompreis", 0.35)
     heute_s = D.tagesbeginn(D.heute)
     s7 = D.jetzt - dt.timedelta(days=7)
-    s14 = D.tagesbeginn(D.heute - dt.timedelta(days=14))
     s35 = D.tagesbeginn(D.heute - dt.timedelta(days=35))
     zusammenfassung = []
-    sonnig = _sonnenstunden(D, s14, heute_s)
-    sonnige_tage = 0
-    for i in range(1, 15):
-        tag_s = D.tagesbeginn(D.heute - dt.timedelta(days=i))
-        if sum(1 for z in sonnig if tag_s <= z < tag_s + dt.timedelta(days=1)) >= 4:
-            sonnige_tage += 1
-    ohne_sonne: list[str] = []
 
     for art, eid in arten.items():
         name = GERAETE_NAMEN[art]
@@ -144,25 +233,9 @@ def analysieren(D: Daten) -> Bereich:
                     warum="Entweder ist es ein Kondens-/Ablufttrockner oder das Flusensieb/der Wärmetauscher ist zugesetzt.",
                     tipp="Flusensieb und Wärmetauscher reinigen; Wäsche vorher gut schleudern (1.400 U/min).",
                     quelle=V.TROCKNER_QUELLE, symbol="mdi:tumble-dryer-alert")
-        # Sonnenstrom genutzt?
-        gesamt = 0.0
-        mit_sonne = 0.0
-        for z in D.stundenzeilen(eid, s14, heute_s):
-            if z.delta:
-                gesamt += z.delta
-                if z.start in sonnig:
-                    mit_sonne += z.delta
-        if gesamt >= 2 and sonnige_tage >= 3 and mit_sonne / gesamt < 0.3:
-            ohne_sonne.append(f"{name} ({prozent(mit_sonne / gesamt)} mit Sonnenstrom)")
 
-    if ohne_sonne:
-        B.neu(
-            "ohne_sonne", "hinweis", "Geräte laufen meist ohne Sonnenstrom",
-            f"An {sonnige_tage} sonnigen Tagen der letzten zwei Wochen liefen trotzdem: {aufzaehlung(ohne_sonne)}.",
-            warum="Was mittags läuft, deckt die PV gratis; abends kommt der Strom aus dem Akku oder dem Netz.",
-            tipp="Startzeitvorwahl nutzen: abends befüllen, Start auf 11–12 Uhr stellen.",
-            symbol="mdi:weather-sunny-alert",
-        )
+    # --- Sonnenstrom: nur ein Hinweis, wenn wirklich genug übrig war
+    _sonnenstrom(D, B, arten)
 
     # --- Kühlschrank
     kuehl = arten.get("kuehlschrank")

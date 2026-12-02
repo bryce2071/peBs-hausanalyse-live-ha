@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 
 from .basis import Bereich, Daten, aufzaehlung, de, median_oder_none, prozent, zahl
-from .energie import gesamtverbrauch, pv_ids, pv_jetzt_kw
+from .energie import bestes_fenster, gesamtverbrauch, pv_ids, pv_jetzt_kw, stunden_des_tages, ueberschuss_je_stunde, ueberschuss_zeiten
 
 KEY = "pv"
 OK_WERTE = {"no_error", "no error", "0", "ok", "running", "none", "kein fehler", "normal", "keine", ""}
@@ -25,6 +26,32 @@ def _prognose_des_tages(D: Daten, tag: dt.date) -> float | None:
             if z.mittel is not None and z.mittel > 0:
                 return z.mittel
     return None
+
+
+def _uebrig_bei_aehnlicher_sonne(D: Daten, prognose: float, pv_tag: Callable[[dt.date], float | None]) -> tuple[float, str] | None:
+    """Wie viel an den letzten Tagen mit ähnlich viel Sonne wirklich übrig war: (kWh, Uhrzeit) – oder None.
+
+    Ähnlich heißt 80–125 % der heutigen Prognose: Tage mit viel mehr Sonne sagen wenig über heute. None, wenn an den
+    meisten dieser Tage nicht genug für einen Gerätelauf ins Netz ging (im Winter nehmen Wärmepumpe und Akku auch an
+    sonnigen Tagen alles auf), wenn es keine vergleichbaren Tage gab oder wenn ein Einspeisezähler fehlt.
+    """
+    ueber = ueberschuss_je_stunde(D, D.tagesbeginn(D.heute - dt.timedelta(days=30)), D.tagesbeginn(D.heute))
+    if ueber is None:
+        return None
+    aehnlich: list[tuple[dt.date, float, bool]] = []
+    for i in range(1, 31):
+        tag = D.heute - dt.timedelta(days=i)
+        pv = pv_tag(tag)
+        if pv is None or not 0.8 * prognose <= pv <= 1.25 * prognose:
+            continue
+        stunden = stunden_des_tages(D, tag)
+        aehnlich.append((tag, sum(ueber.get(h, 0.0) for h in stunden), bestes_fenster(ueber, stunden, 2)[0] >= 1.0))
+    genug = [a for a in aehnlich if a[2]]
+    if not aehnlich or len(genug) * 2 < len(aehnlich):
+        return None
+    zeiten = ueberschuss_zeiten(D, ueber, [a[0] for a in genug])
+    wann = f"zwischen {zeiten[0]} und {zeiten[1]} Uhr" if zeiten else "mittags"
+    return median_oder_none(a[1] for a in aehnlich) or 0.0, wann
 
 
 def analysieren(D: Daten) -> Bereich:
@@ -177,11 +204,16 @@ def analysieren(D: Daten) -> Bereich:
                     symbol="mdi:battery-10",
                 )
 
-    # --- Tipp für heute
+    # --- Tipp für heute – nur, wenn an ähnlich sonnigen Tagen zuletzt wirklich Strom übrig war
+    uebrig = None
     if prognose is not None and prognose >= 10 and D.jetzt.hour < 12:
+        uebrig = _uebrig_bei_aehnlicher_sonne(D, prognose, pv_tag)
+    if prognose is not None and uebrig is not None:
+        kwh, wann = uebrig
         B.neu(
             "sonne_heute", "info", f"Heute viel Sonne erwartet ({de(prognose, 0)} kWh)",
-            "Waschmaschine, Spülmaschine, Trockner und das Auto am besten zwischen etwa 11 und 15 Uhr laufen lassen.",
+            f"An ähnlich sonnigen Tagen waren zuletzt rund {de(kwh, 0)} kWh übrig, meist {wann} – Waschmaschine, Spülmaschine, "
+            "Trockner und das Auto am besten dann laufen lassen.",
             symbol="mdi:weather-sunny",
         )
 

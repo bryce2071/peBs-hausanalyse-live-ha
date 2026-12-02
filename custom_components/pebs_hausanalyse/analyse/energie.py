@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
+from collections.abc import Iterable
 
 from .basis import Daten, median_oder_none, zahl
+
+# Einspeisung je Stunde, ab der wirklich Strom übrig war (darunter nur Regelschwankungen am Netzzähler)
+UEBERSCHUSS_MIN = 0.1
 
 GERAETE_ARTEN = ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler")
 GERAETE_NAMEN = {
@@ -118,6 +123,50 @@ def pv_spitze_kw(D: Daten, tage: int = 30) -> float | None:
             if z.delta is not None:
                 je_stunde[z.start] = je_stunde.get(z.start, 0.0) + z.delta
     return max(je_stunde.values()) if je_stunde else None
+
+
+def ueberschuss_je_stunde(D: Daten, start: dt.datetime, ende: dt.datetime) -> dict[dt.datetime, float] | None:
+    """Sonnenstrom, der wirklich übrig war: die Einspeisung je Stunde in kWh (Stunden unter 0,1 kWh fehlen).
+
+    Was Akku, Wärmepumpe, Auto und Haus aufnehmen, ist nicht übrig – ein Gerät, das stattdessen mittags läuft, nimmt
+    ihnen den Strom nur weg, und der Akku hat abends entsprechend weniger. Verschenkt ist nur, was ins Netz geht; im Winter
+    ist das praktisch nichts. None ohne Einspeisezähler (oder ohne seine Werte): Dann lässt sich nicht prüfen, ob etwas
+    übrig war.
+    """
+    zeilen = D.stundenzeilen(D.c("netz_einspeisung"), start, ende)
+    if not zeilen:
+        return None
+    return {z.start: z.delta for z in zeilen if z.delta is not None and z.delta >= UEBERSCHUSS_MIN}
+
+
+def stunden_des_tages(D: Daten, tag: dt.date) -> list[dt.datetime]:
+    """Beginn jeder Stunde eines Tages – in UTC gezählt, damit bei der Zeitumstellung keine fehlt oder doppelt ist."""
+    beginn = D.tagesbeginn(tag).astimezone(dt.UTC)
+    ende = D.tagesbeginn(tag + dt.timedelta(days=1)).astimezone(dt.UTC)
+    return [beginn + dt.timedelta(hours=i) for i in range(int((ende - beginn).total_seconds() // 3600))]
+
+
+def bestes_fenster(ueberschuss: dict[dt.datetime, float], stunden: list[dt.datetime], laenge: int) -> tuple[float, list[dt.datetime]]:
+    """Die ``laenge`` aufeinanderfolgenden Stunden mit dem meisten Überschuss: (kWh, Stunden). (0, []) ohne Überschuss."""
+    beste: tuple[float, list[dt.datetime]] = (0.0, [])
+    for i in range(max(0, len(stunden) - laenge) + 1):
+        fenster = stunden[i:i + laenge]
+        summe = sum(ueberschuss.get(h, 0.0) for h in fenster)
+        if summe > beste[0] + 1e-9:
+            beste = (summe, fenster)
+    return beste
+
+
+def ueberschuss_zeiten(D: Daten, ueberschuss: dict[dt.datetime, float], tage: Iterable[dt.date], mindestens: float = 0.5) -> tuple[int, int] | None:
+    """Von wann bis wann (volle Stunden, Ortszeit) an diesen Tagen meist Strom übrig war – an mindestens der Hälfte."""
+    tage = list(tage)
+    zaehler: Counter[int] = Counter()
+    for tag in tage:
+        for h in stunden_des_tages(D, tag):
+            if ueberschuss.get(h, 0.0) >= mindestens:
+                zaehler[h.astimezone(D.tz).hour] += 1
+    oft = sorted(stunde for stunde, n in zaehler.items() if n * 2 >= len(tage))
+    return (oft[0], oft[-1] + 1) if oft else None
 
 
 def stunden_leistung(D: Daten, eid: str | None, start: dt.datetime, ende: dt.datetime) -> dict[dt.datetime, float]:

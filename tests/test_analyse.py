@@ -6,7 +6,7 @@ import datetime as dt
 
 import hausdaten
 import pytest
-from pebs_hausanalyse.analyse import basis, geraete, messung, motor
+from pebs_hausanalyse.analyse import basis, geraete, messung, motor, pv
 from pebs_hausanalyse.analyse.basis import Daten, Zeile, Zustand
 
 
@@ -116,6 +116,93 @@ def test_laeufe_erkennung():
     assert len(geraete.laeufe(zeilen, 0.004, 20, 0.15)) == 2
     # Spülmaschine: Pause bis 50 min erlaubt → ein Lauf
     assert len(geraete.laeufe(zeilen, 0.004, 50, 0.25)) == 1
+    # Verbrauch je Stunde wird mitgeführt und ergibt zusammen den Lauf
+    lauf = geraete.laeufe(zeilen, 0.004, 50, 0.25)[0]
+    assert sum(lauf["je_stunde"].values()) == pytest.approx(lauf["kwh"])
+    assert lauf["je_stunde"][t0] == pytest.approx(0.6)
+    assert lauf["je_stunde"][t0 + dt.timedelta(hours=1)] == pytest.approx(8 * 0.0001 + 4 * 0.05)  # Pause, dann Lauf ab 11:40
+
+
+# ---------------------------------------------------------------- Sonnenstrom: nur, wenn wirklich genug übrig war
+
+
+def _einspeisen(D: Daten, kwh_je_stunde: float, von: int = 10, bis: int = 16) -> Daten:
+    """Synthetisches Haus mit Einspeisung zwischen ``von`` und ``bis`` Uhr an allen Tagen (wie im Sommer)."""
+    for z in D.stunden["sensor.einspeisung"]:
+        if von <= z.start.hour < bis:
+            z.delta = kwh_je_stunde
+    return D
+
+
+def _haus(einspeisung: dict[int, dict[int, float]], laeufe: dict[str, dict[int, float]], tage: int = 14) -> Daten:
+    """Kleines Haus nur mit Stundenwerten: Einspeisung {Tag vor heute: {Stunde: kWh}}, Geräte {Gerät: {Stunde: kWh}} täglich."""
+    jetzt = dt.datetime(2026, 6, 20, 18, 30, tzinfo=hausdaten.TZ)
+    ids = {"waschmaschine": "sensor.wasch", "geschirrspueler": "sensor.spuel", "trockner": "sensor.trockner"}
+    D = Daten(jetzt=jetzt, cfg={"netz_einspeisung": "sensor.einsp", "personen": 4,
+                                **{art: eid for art, eid in ids.items() if art in laeufe}})
+    for i in range(tage, -1, -1):
+        tag = D.tagesbeginn(D.heute - dt.timedelta(days=i))
+        for h in range(24):
+            t = tag + dt.timedelta(hours=h)
+            if t >= jetzt.replace(minute=0):
+                break
+            D.stunden.setdefault("sensor.einsp", []).append(Zeile(start=t, delta=einspeisung.get(i, {}).get(h, 0.0)))
+            for art, je_stunde in laeufe.items():
+                D.stunden.setdefault(ids[art], []).append(Zeile(start=t, delta=je_stunde.get(h, 0.001)))
+    return D
+
+
+def test_sonnenstrom_im_winter_kein_hinweis():
+    """Wie Anfang Dezember: Die PV liefert, aber Wärmepumpe und Akku nehmen alles auf – nichts geht ins Netz."""
+    D = hausdaten.bauen()
+    assert sum(z.delta or 0 for z in D.stunden["sensor.einspeisung"]) == 0
+    assert "geraete.ohne_sonne" not in ids(motor.analysieren(D))
+    # auch kein „Heute viel Sonne – Geräte mittags laufen lassen“ am Vormittag
+    morgens = hausdaten.bauen(jetzt=hausdaten.JETZT.replace(hour=9, minute=10))
+    assert morgens.wert("sensor.pv_prognose") >= 10
+    assert "pv.sonne_heute" not in {b.id for b in pv.analysieren(morgens).befunde}
+    # ohne Einspeisezähler lässt sich nichts prüfen → kein Hinweis, auch bei Einspeisung
+    ohne = _einspeisen(hausdaten.bauen(cfg={"netz_einspeisung": None}), 2.0)
+    assert "geraete.ohne_sonne" not in {b.id for b in geraete.analysieren(ohne).befunde}
+
+
+def test_sonnenstrom_hinweis_wenn_wirklich_uebrig():
+    """Wie im Sommer: mittags 2 kWh je Stunde übrig, die Spülmaschine läuft trotzdem abends – Waschmaschine und Trockner mittags."""
+    D = _einspeisen(hausdaten.bauen(), 2.0)
+    befund = next(b for b in geraete.analysieren(D).befunde if b.id == "geraete.ohne_sonne")
+    assert "Geschirrspüler (14 von 14 Läufen)" in befund.text
+    assert "Waschmaschine" not in befund.text and "Trockner" not in befund.text
+    assert "zwischen 10 und 16 Uhr" in befund.text
+    assert befund.werte["tage_mit_ueberschuss"] == 14
+    assert befund.werte["verschiebbar_kwh"] > 5
+    # und am Vormittag der Tipp für heute – mit dem, was an ähnlichen Tagen übrig war
+    morgens = _einspeisen(hausdaten.bauen(jetzt=hausdaten.JETZT.replace(hour=9, minute=10)), 2.0)
+    tipp = next(b for b in pv.analysieren(morgens).befunde if b.id == "pv.sonne_heute")
+    assert "rund 12 kWh übrig, meist zwischen 10 und 16 Uhr" in tipp.text
+
+
+def test_sonnenstrom_zu_wenig_uebrig():
+    """Etwas Einspeisung, aber zu wenig für einen Lauf: kein Hinweis."""
+    # 0,3 kWh je Stunde mittags: in zwei Stunden nicht einmal 1 kWh
+    D = _haus({i: {12: 0.3, 13: 0.3} for i in range(1, 15)}, {"geschirrspueler": {20: 0.5, 21: 0.5}})
+    assert "geraete.ohne_sonne" not in {b.id for b in geraete.analysieren(D).befunde}
+    # 1 kWh am Tag übrig, der Trockner braucht aber 2 kWh – der Akku müsste das meiste liefern
+    D = _haus({i: {12: 0.5, 13: 0.5} for i in range(1, 15)}, {"trockner": {19: 1.0, 20: 1.0}})
+    assert "geraete.ohne_sonne" not in {b.id for b in geraete.analysieren(D).befunde}
+
+
+def test_sonnenstrom_ueberschuss_zaehlt_nur_einmal():
+    """Ein Überschuss-Tag reicht für einen Lauf – nicht für die Waschmaschine und die Spülmaschine zugleich."""
+    uebrig = {i: {12: 0.6, 13: 0.6} for i in (12, 10, 8, 6, 4)}
+    D = _haus(uebrig, {"waschmaschine": {18: 0.5, 19: 0.5}, "geschirrspueler": {20: 0.5, 21: 0.5}})
+    befund = next(b for b in geraete.analysieren(D).befunde if b.id == "geraete.ohne_sonne")
+    # fünf Tage mit Überschuss → fünf verschiebbare Läufe (jeweils die Waschmaschine des Vortags)
+    assert befund.werte["laeufe"] == {"waschmaschine": {"laeufe": 14, "sonne": 0, "verschiebbar": 5, "kwh": pytest.approx(5.0, abs=0.1)}}
+    assert "Waschmaschine (5 von 14 Läufen)" in befund.text and "Geschirrspüler" not in befund.text
+    assert befund.werte["tage_mit_ueberschuss"] == 5
+    # nur an drei Tagen übrig (wie Mitte November): 3 von 14 Läufen sind nicht „oft“ → kein Hinweis
+    D = _haus({i: {12: 0.6, 13: 0.6} for i in (10, 7, 4)}, {"waschmaschine": {18: 0.5, 19: 0.5}})
+    assert "geraete.ohne_sonne" not in {b.id for b in geraete.analysieren(D).befunde}
 
 
 def _sieben_thermostate():

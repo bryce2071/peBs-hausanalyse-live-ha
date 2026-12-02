@@ -18,9 +18,9 @@ households, findings with reasons and tips, and a guided radiator measurement us
 | Räume & Heizkörper | Ist/Soll je Raum, Wohlfühlbereich (24 h), zu kalt/zu warm **mit Begründung** (Fenster offen, Soll gerade erhöht, Wärmepumpe macht Warmwasser, Heizkörper bleibt kalt, Ziel unrealistisch, Sonne, Regler-Boost, FRITZ!-Komfort „AN“), Batterie, offline, Räume ohne Fühler, Vorschlag zur Heizkurve |
 | Heizkörper-Messung | Anlegefühler an Vor- und Rücklauf, Zuordnen durch Anwärmen in der Hand, Flur-Test (Flur wie immer → zu → wieder auf, je ≥ 12 h), Rundgang über alle übrigen Heizkörper, Ankommen der Vorlauftemperatur und Spreizung je Heizkörper, Urteil mit Empfehlung, alles wird zurückgestellt |
 | Strom & Verbrauch | Verbrauch heute/gestern gegen üblich, **Treiber des Mehrverbrauchs** (Wärmepumpe wegen Kälte, Auto geladen, Geräte …), Haushaltsstrom gegen Stromspiegel (aus Tagen ohne Autoladen), Grundlast nachts und ob sie steigt, Bilanz-Prüfung, **Netzzähler gegen Wallbox** (sieht der Hauszähler die ganze Ladeleistung?) |
-| PV & Akku | Ist gegen Prognose, Wechselrichter untereinander, Fehlermeldungen, Eigenverbrauch, Autarkie, Akku-Zyklen, Akku-Wirkungsgrad, Akku nachts leer, Tipp an Sonnentagen |
+| PV & Akku | Ist gegen Prognose, Wechselrichter untereinander, Fehlermeldungen, Eigenverbrauch, Autarkie, Akku-Zyklen, Akku-Wirkungsgrad, Akku nachts leer, Tipp an Sonnentagen (nur, wenn an ähnlich sonnigen Tagen zuletzt wirklich Strom übrig war) |
 | Wallbox & E-Auto | geladene Energie, Verbrauch je 100 km (winterbereinigt), Netzstrom fürs Auto obwohl PV übrig war, Ladegrenze 100 %, Akku-Gesundheit |
-| Haushaltsgeräte | Läufe von Waschmaschine, Trockner, Spülmaschine je Woche und kWh je Lauf gegen ähnliche Haushalte, Laufzeiten ohne Sonnenstrom, **Kühlschrank** (gegen effiziente Geräte, plötzlich mehr, Dauerlauf), weitere Geräte mit plötzlichem Mehrverbrauch |
+| Haushaltsgeräte | Läufe von Waschmaschine, Trockner, Spülmaschine je Woche und kWh je Lauf gegen ähnliche Haushalte, Läufe ohne Sonnenstrom (nur, wenn der Überschuss sie gedeckt hätte), **Kühlschrank** (gegen effiziente Geräte, plötzlich mehr, Dauerlauf), weitere Geräte mit plötzlichem Mehrverbrauch |
 | Licht | Lampen, die sehr lange oder nachts brennen, mehr Licht als sonst, Licht bei Abwesenheit oder kräftiger Sonne |
 | Fenster | lange offen bei Kälte, gestern lange gekippt, Kontakte nicht erreichbar |
 | Messwerte | nicht verfügbare Sensoren, unbekannte Anwesenheit, Zähler mit Sprüngen |
@@ -86,6 +86,7 @@ Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, we
 | Wetterbereinigung | Gradtage G20/15 aus der eigenen Außentemperatur; Heizwärme je Gradtag statt absoluter kWh. |
 | Vergleich | Gestern gegen den Median der 14 Tage davor, 7 Tage gegen die Wochen davor, Arbeitszahl gegen Tage mit ähnlicher Außentemperatur, dazu die Vergleichswerte oben. |
 | Geräte | Läufe aus 5-Minuten-Werten der Messsteckdosen (Pausen werden überbrückt, z. B. Trocknungsphase der Spülmaschine). |
+| Sonnenstrom | Übrig ist nur, was ins Netz geht – was Akku, Wärmepumpe oder Auto aufnehmen, zählt nicht. Ein Lauf ohne Sonnenstrom zählt nur, wenn der Überschuss in einem gleich langen Zeitfenster am selben oder nächsten Tag mindestens 80 % davon gedeckt hätte; jede kWh Überschuss wird dabei nur einmal vergeben. Im Winter (keine Einspeisung) und ohne Einspeisezähler gibt es deshalb keinen Hinweis. |
 
 ## Heizkörper-Messung
 

@@ -63,9 +63,11 @@ ANLEITUNG_ANBRINGEN = (
 )
 
 KOPPELN = (
-    "**Fühler koppeln:** Einstellungen → Geräte & Dienste → Zigbee (ZHA) → „Gerät hinzufügen“. Am Fühler den "
-    "Isolierstreifen der Batterie ziehen und die Taste etwa 5 Sekunden halten, bis das Funk-Symbol blinkt. Der Name in "
-    "Home Assistant ist egal – die Integration findet die Fühler selbst."
+    "**Fühler koppeln:** Einstellungen → Geräte & Dienste → Zigbee (ZHA) → „Gerät hinzufügen“, dann am Fühler den "
+    "Isolierstreifen der Batterie ziehen: Beim ersten Einschalten koppelt er von selbst (Funk-Symbol im Display blinkt "
+    "langsam, etwa 3 Minuten). Klappt es nicht: Batteriedeckel ab, die Taste darunter mit einer Büroklammer 5 Sekunden "
+    "halten, bis das Funk-Symbol wieder blinkt. Am besten in der Nähe eines Zigbee-Geräts mit Netzstecker koppeln, einen "
+    "Fühler nach dem anderen. Der Name in Home Assistant ist egal – die Integration findet die Fühler selbst."
 )
 
 

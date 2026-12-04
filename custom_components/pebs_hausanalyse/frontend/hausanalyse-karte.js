@@ -17,7 +17,7 @@
  */
 
 (() => {
-  const VERSION = "1.3.1";
+  const VERSION = "1.3.2";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -203,6 +203,7 @@
     details.befund > summary .euro { font-size: 0.8em; color: var(--secondary-text-color); white-space: nowrap; padding-top: 2px; }
     .befund .wann { display: block; font-size: 0.78em; color: var(--secondary-text-color); }
     .verlauf .tag { font-weight: 600; font-size: 0.85em; margin: 12px 0 2px; color: var(--secondary-text-color); }
+    .verlauf .fuss { color: var(--secondary-text-color); font-size: 0.8em; }
     .filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
     .filter button { display: flex; align-items: center; border: 1px solid var(--divider-color); border-radius: 14px; background: none;
       color: var(--primary-text-color); padding: 3px 10px; cursor: pointer; font: inherit; font-size: 0.85em; }
@@ -483,7 +484,7 @@
       }
       const mehr = VERLAUF_TAGE.find((t) => t > v.tage);
       html += `<div class="knoepfe">${mehr ? `<button data-aktion="verlauf_laden" data-wert="${mehr}">Ältere laden (${mehr} Tage)</button>` : ""}</div>`;
-      html += `<div class="quelle">Gespeichert sind ${esc(v.gespeichert)} Einträge${v.aeltester ? ` seit ${esc(tagKurz(new Date(v.aeltester)))}` : ""}`
+      html += `<div class="fuss">Gespeichert sind ${esc(v.gespeichert)} Einträge${v.aeltester ? ` seit ${esc(tagKurz(new Date(v.aeltester)))}` : ""}`
         + ` – ${this._verlaufLaedt ? "lädt …" : `Stand ${esc(uhr(new Date(v.geladen)))}`}.</div>`;
       return `${html}</div></details>`;
     }

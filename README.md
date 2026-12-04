@@ -46,6 +46,15 @@ Eis, Einstellung, Defekt); braucht er so viel wie angegeben, ist er schlicht ein
 Fotos liegen in `config/pebs_hausanalyse/` und sind als `image.hausanalyse_typenschild_<gerät>` abrufbar (z. B. für einen
 Assistenten, der Modell und Verbrauch abliest); eintragen geht auch per Dienst `pebs_hausanalyse.geraet_angaben`.
 
+**Geräte für immer ausblenden:** Weitere Geräte (die Messsteckdosen aus den Energie-Einstellungen), die keine echten
+Geräte sind – z. B. eine Steckdose ohne Namen oder ein Zwischenzähler –, lassen sich dauerhaft ausblenden: in der Karte mit
+dem kleinen Auge oben rechts in ihrer Kachel oder mit **Ausblenden** unter *Gerätedaten und Typenschilder*. Sie werden dann
+nicht mehr geholt, ausgewertet und angezeigt (keine Kachel, keine Befunde, kein Bild vom Typenschild, nicht in der Bilanz
+der Wärmepumpe) – auch nicht, wenn die Erkennung sie wieder vorschlägt. Die Optionen bleiben unverändert; Gerätedaten und
+Foto bleiben gespeichert. Unter *Gerätedaten und Typenschilder → Ausgeblendete Geräte* holt **Wieder einblenden** ein
+Gerät zurück. Kühlschrank, Waschmaschine, Trockner und Geschirrspüler werden in den Optionen eingestellt (Feld leeren =
+kein solches Gerät). Per Dienst: `pebs_hausanalyse.geraet_ausblenden` mit `geraet` (und `einblenden: true` zum Zurückholen).
+
 ## Vergleichswerte
 
 - Haushaltsstrom: Stromspiegel für Deutschland 2025 (co2online), Einfamilienhaus, Wasser nicht elektrisch erwärmt (4 Personen Ø 3.800 kWh)
@@ -100,12 +109,13 @@ Assistenten, der Modell und Verbrauch abliest); eintragen geht auch per Dienst `
 | `sensor.hausanalyse_heizkoerper_messung` | Phase der Messung, Anleitung, Fortschritt, Ergebnisse |
 | `button.hausanalyse_*` | Jetzt analysieren, Messung starten / weiter / abbrechen |
 | `number.hausanalyse_messtemperatur` | Mess-Solltemperatur (Standard 24 °C): darauf stehen die Funk-Thermostate der gemessenen Heizkörper, damit die Ventile offen sind |
-| `image.hausanalyse_typenschild_<gerät>` | Foto vom Typenschild je Gerät (Zustand: Zeitpunkt des Fotos) |
+| `image.hausanalyse_typenschild_<gerät>` | Foto vom Typenschild je Gerät (Zustand: Zeitpunkt des Fotos; ausgeblendete Geräte haben keins) |
 
 Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, weiter, neu_zuordnen, rundgang, beenden, abbrechen),
 `pebs_hausanalyse.befund_ausblenden` (z. B. 7 Tage), `pebs_hausanalyse.befund_beantworten` (gewollt, geaendert, notiz,
 zuruecksetzen – mit Grund), `pebs_hausanalyse.verlauf` (gespeicherte Befunde der letzten Tage als Antwort),
 `pebs_hausanalyse.geraet_angaben` (Hersteller/Modell, Verbrauch laut Etikett … je Gerät; leer bzw. 0 löscht ein Feld),
+`pebs_hausanalyse.geraet_ausblenden` (weiteres Gerät für immer ausblenden, mit `einblenden: true` wieder zurück),
 `pebs_hausanalyse.ergebnis` (liefert alles als Antwort).
 
 ## So arbeitet die Integration

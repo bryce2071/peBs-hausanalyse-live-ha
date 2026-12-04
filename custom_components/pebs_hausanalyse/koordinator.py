@@ -37,6 +37,7 @@ from .const import (
     GERAETE_DATEN_FELDER,
     LIVE_MINUTEN,
     REPO,
+    SIGNAL_GERAETE,
     SIGNAL_NEU,
     SIGNAL_TYPENSCHILD,
     SPEICHER_VERSION,
@@ -59,7 +60,10 @@ class Hausanalyse:
         # Verlauf der Befunde mit allen Texten – eigene Datei, weil er mit der Zeit groß wird
         self.verlauf_speicher: Store[dict[str, Any]] = Store(hass, SPEICHER_VERSION, f"{DOMAIN}.{entry.entry_id}.verlauf")
         self.befund_verlauf: dict[str, Any] = befund_verlauf.neu()
-        self.zustand: dict[str, Any] = {"messung": messung.neu(), "ausgeblendet": {}, "antworten": {}, "geraete": {}}
+        # ausgeblendet: Befunde (bis wann) · geraete_aus: dauerhaft ausgeblendete weitere Geräte (Name, seit wann)
+        self.zustand: dict[str, Any] = {"messung": messung.neu(), "ausgeblendet": {}, "antworten": {}, "geraete": {},
+                                        "geraete_aus": {}}
+        self._geladen = False
         self.ergebnis: dict[str, Any] = {}
         self._alle_befunde: list[dict[str, Any]] = []
         self.daten: dict[str, Any] = {}
@@ -83,13 +87,20 @@ class Hausanalyse:
             configuration_url=REPO,
         )
 
-    async def async_start(self) -> None:
+    async def async_laden(self) -> None:
+        """Gespeicherten Zustand laden – vor den Plattformen, damit ausgeblendete Geräte gar nicht erst ein Bild bekommen."""
+        if self._geladen:
+            return
+        self._geladen = True
         gespeichert = await self.speicher.async_load()
         if isinstance(gespeichert, dict):
             self.zustand.update(gespeichert)
         self.zustand["messung"] = messung.gueltig(self.zustand.get("messung"))
         self.befund_verlauf = befund_verlauf.gueltig(await self.verlauf_speicher.async_load())
-        # die Bilder der Typenschilder entstehen vor dem Laden – jetzt ihren Stand übernehmen
+
+    async def async_start(self) -> None:
+        await self.async_laden()
+        # die Bilder der Typenschilder entstehen vor dem Start – jetzt ihren Stand übernehmen
         async_dispatcher_send(self.hass, SIGNAL_TYPENSCHILD, None)
         if self.zustand.get("test_temperatur"):
             self.opt["test_temperatur"] = self.zustand["test_temperatur"]
@@ -178,13 +189,14 @@ class Hausanalyse:
 
     def _daten(self) -> Daten:
         c = self.daten
-        ids = datenquellen.zustands_ids(self.opt, c.get("geschwister", {}), c.get("fuehler"), c.get("lampen"))
+        opt = self.wirksame_optionen()
+        ids = datenquellen.zustands_ids(opt, c.get("geschwister", {}), c.get("fuehler"), c.get("lampen"))
         meta = {"spruenge": c.get("spruenge", {}), "ausgeblendet": dict(self.zustand.get("ausgeblendet") or {}),
                 "antworten": dict(self.zustand.get("antworten") or {}), "geraete_daten": dict(self.zustand.get("geraete") or {}),
-                "fuehler": list(c.get("fuehler") or [])}
+                "fuehler": list(c.get("fuehler") or []), "geraete_aus": self.ausgeblendete_geraete()}
         return Daten(
             jetzt=dt_util.now(),
-            cfg=dict(self.opt),
+            cfg=dict(opt),
             zustaende=datenquellen.zustaende(self.hass, ids),
             stunden=c.get("stunden", {}),
             tage=c.get("tage", {}),
@@ -204,7 +216,7 @@ class Hausanalyse:
             start = dt_util.utcnow()
             try:
                 if voll or not self.daten.get("stunden"):
-                    self.daten = await datenquellen.alles_holen(self.hass, self.opt, self.zustand.get("messung"))
+                    self.daten = await datenquellen.alles_holen(self.hass, self.wirksame_optionen(), self.zustand.get("messung"))
                     self._fuehler_abo()
                 D = self._daten()
                 # Messung: stündlich Zwischenergebnis/Weiterschalten, alle 5 Minuten Solltemperaturen halten
@@ -289,7 +301,7 @@ class Hausanalyse:
 
     async def async_messung(self, aktion: str) -> str:
         if not self.daten.get("stunden"):
-            self.daten = await datenquellen.alles_holen(self.hass, self.opt, self.zustand.get("messung"))
+            self.daten = await datenquellen.alles_holen(self.hass, self.wirksame_optionen(), self.zustand.get("messung"))
         self.daten["fuehler"] = datenquellen.fuehler_suchen(self.hass, self.opt)
         D = self._daten()
         z = self.zustand.get("messung") or messung.neu()
@@ -343,12 +355,58 @@ class Hausanalyse:
     # ------------------------------------------------------------------ Gerätedaten und Typenschild-Fotos
 
     def geraete_liste(self) -> list[tuple[str, str]]:
-        """Geräte, zu denen sich Daten und ein Foto vom Typenschild eintragen lassen: (Schlüssel, Name)."""
-        liste = [(art, GERAETE_NAMEN[art]) for art in GERAETE_ARTEN if self.opt.get(art)]
-        weitere = self.opt.get("weitere_geraete") or []
-        for eid in [weitere] if isinstance(weitere, str) else weitere:
+        """Geräte, zu denen sich Daten und ein Foto vom Typenschild eintragen lassen: (Schlüssel, Name) – ohne ausgeblendete."""
+        opt = self.wirksame_optionen()
+        liste = [(art, GERAETE_NAMEN[art]) for art in GERAETE_ARTEN if opt.get(art)]
+        for eid in _als_liste(opt.get("weitere_geraete")):
             liste.append((eid, self._anzeigename(eid)))
         return liste
+
+    # ------------------------------------------------------------------ Weitere Geräte dauerhaft ausblenden
+
+    def wirksame_optionen(self) -> dict[str, Any]:
+        """Die Optionen ohne die ausgeblendeten Geräte – nur damit wird geholt, ausgewertet und angezeigt."""
+        aus = self.zustand.get("geraete_aus") or {}
+        if not aus:
+            return self.opt
+        return {**self.opt, "weitere_geraete": [e for e in _als_liste(self.opt.get("weitere_geraete")) if e not in aus]}
+
+    def ausgeblendete_geraete(self) -> list[dict[str, Any]]:
+        """Ausgeblendete Geräte, die noch in den Optionen stehen – für die Liste in der Karte (zum Wieder-Einblenden)."""
+        aus = self.zustand.get("geraete_aus") or {}
+        liste = []
+        for eid in _als_liste(self.opt.get("weitere_geraete")):
+            if eid not in aus:
+                continue
+            v = aus.get(eid) or {}
+            # gibt es die Entität nicht mehr, bleibt der Name vom Ausblenden
+            bekannt = self.hass.states.get(eid) is not None or er.async_get(self.hass).async_get(eid) is not None
+            name = self._anzeigename(eid) if bekannt or not v.get("name") else str(v["name"])
+            liste.append({"key": eid, "name": name, "seit": v.get("seit")})
+        return liste
+
+    async def async_geraet_ausblenden(self, key: str, einblenden: bool = False) -> dict[str, Any]:
+        """Ein weiteres Gerät für immer ausblenden – es wird nicht mehr geholt, ausgewertet und angezeigt, auch nicht,
+        wenn die Erkennung es wieder vorschlägt – oder wieder einblenden. Gerätedaten und Foto bleiben gespeichert."""
+        aus = dict(self.zustand.get("geraete_aus") or {})
+        weitere = _als_liste(self.opt.get("weitere_geraete"))
+        if einblenden:
+            if key not in aus:
+                raise ValueError(f"„{key}“ ist nicht ausgeblendet.")
+            aus.pop(key)
+        elif key in GERAETE_ARTEN:
+            raise ValueError(f"{GERAETE_NAMEN[key]} lässt sich nicht ausblenden – welches Gerät das ist (oder keins), "
+                             "stellst du in den Optionen der Integration ein.")
+        elif key not in weitere:
+            raise ValueError(f"„{key}“ ist kein weiteres Gerät der Hausanalyse – möglich sind: {', '.join(weitere) or 'keine'}.")
+        elif key not in aus:
+            aus[key] = {"name": self._anzeigename(key), "seit": dt_util.now().isoformat()}
+        self.zustand["geraete_aus"] = aus
+        self._speichern()
+        async_dispatcher_send(self.hass, SIGNAL_GERAETE)
+        # ein wieder eingeblendetes Gerät braucht seine Statistik – also alles neu holen
+        await self.async_analysieren("Gerät eingeblendet" if einblenden else "Gerät ausgeblendet", voll=einblenden)
+        return {"geraet": key, "ausgeblendet": not einblenden, "ausgeblendete": self.ausgeblendete_geraete()}
 
     def _anzeigename(self, eid: str) -> str:
         """Name einer Entität – auch direkt nach dem Start, wenn ihr Zustand noch fehlt (dann aus den Registries)."""
@@ -479,6 +537,13 @@ class Hausanalyse:
     @callback
     def _speichern(self) -> None:
         self.speicher.async_delay_save(lambda: dict(self.zustand), 10)
+
+
+def _als_liste(wert: Any) -> list[str]:
+    """Eine Option mit einer oder mehreren Entitäten als Liste."""
+    if not wert:
+        return []
+    return [wert] if isinstance(wert, str) else [str(e) for e in wert if e]
 
 
 def _datei_schreiben(pfad: str, daten: bytes) -> None:

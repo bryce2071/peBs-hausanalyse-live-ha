@@ -35,6 +35,7 @@ from .const import (
     DIENST_AUSBLENDEN,
     DIENST_ERGEBNIS,
     DIENST_GERAET,
+    DIENST_GERAET_AUSBLENDEN,
     DIENST_MESSUNG,
     DIENST_VERLAUF,
     DOMAIN,
@@ -74,6 +75,9 @@ SCHEMA_GERAET = vol.Schema(
         vol.Optional("notiz"): cv.string,
         vol.Optional("loeschen", default=False): cv.boolean,
     }
+)
+SCHEMA_GERAET_AUSBLENDEN = vol.Schema(
+    {vol.Required("geraet"): cv.string, vol.Optional("einblenden", default=False): cv.boolean}
 )
 SCHEMA_VERLAUF = vol.Schema(
     {
@@ -117,6 +121,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         except ValueError as err:
             raise ServiceValidationError(str(err)) from err
 
+    async def _geraet_ausblenden(call: ServiceCall) -> ServiceResponse:
+        try:
+            return await _analyse(hass).async_geraet_ausblenden(call.data["geraet"], bool(call.data.get("einblenden")))
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
     async def _verlauf(call: ServiceCall) -> ServiceResponse:
         return _analyse(hass).verlauf(call.data.get("tage", 14), call.data.get("bereich"), bool(call.data.get("nur_beendet")))
 
@@ -128,6 +138,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, DIENST_ANTWORT, _beantworten, schema=SCHEMA_ANTWORT,
                                  supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, DIENST_GERAET, _geraet, schema=SCHEMA_GERAET, supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, DIENST_GERAET_AUSBLENDEN, _geraet_ausblenden, schema=SCHEMA_GERAET_AUSBLENDEN,
+                                 supports_response=SupportsResponse.OPTIONAL)
     hass.http.register_view(TypenschildAnsicht())
     return True
 
@@ -135,6 +147,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: HausanalyseConfigEntry) -> bool:
     analyse = Hausanalyse(hass, entry)
     entry.runtime_data = analyse
+    # gespeicherten Zustand vor den Plattformen laden: ausgeblendete Geräte bekommen dann gar kein Bild
+    await analyse.async_laden()
     entry.async_on_unload(analyse.async_stop)
     await _karte_anmelden(hass)
     entry.async_on_unload(lambda: _karte_abmelden(hass))

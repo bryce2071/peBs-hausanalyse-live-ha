@@ -109,6 +109,19 @@ geraet_angaben:
       selector:
         boolean:
 
+geraet_ausblenden:
+  fields:
+    geraet:
+      required: true
+      example: sensor.smart_plug_energy
+      selector:
+        text:
+    einblenden:
+      required: false
+      default: false
+      selector:
+        boolean:
+
 ergebnis:
 
 verlauf:

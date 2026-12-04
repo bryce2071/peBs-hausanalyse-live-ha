@@ -19,7 +19,7 @@
  */
 
 (() => {
-  const VERSION = "1.5.0";
+  const VERSION = "1.6.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -77,6 +77,10 @@
   const tagKurz = (d) => d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
   const uhr = (d) => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   const VERLAUF_TAGE = [14, 30, 90, 400];
+  /** Rückfrage vor dem Ausblenden eines Geräts. */
+  const ausblendenFrage = (name) => `„${name}“ für immer ausblenden?\n\nEs wird dann nicht mehr ausgewertet und nirgends mehr `
+    + "angezeigt – auch nicht, wenn die Erkennung es wieder vorschlägt. Wieder einblenden geht unter Haushaltsgeräte → "
+    + "Gerätedaten und Typenschilder → Ausgeblendete Geräte.";
   const zahlText = (x) => Number(x).toLocaleString("de-DE", { maximumFractionDigits: 2 });
   /** Zahl auf Deutsch mit min bis max Nachkommastellen: zahlDe(23, 1, 1) = „23,0“, zahlDe(23.5) = „23,5“. */
   const zahlDe = (x, min = 0, max = 1) => Number(x).toLocaleString("de-DE", { minimumFractionDigits: min, maximumFractionDigits: max });
@@ -248,6 +252,17 @@
     .kz .n { font-size: 0.75em; color: var(--secondary-text-color); }
     .kz .w { font-weight: 600; }
     .kz .v { font-size: 0.72em; color: var(--secondary-text-color); }
+    .kz.mit-aus { position: relative; }
+    .kz.mit-aus .n { padding-right: 20px; }
+    button.kz-aus { position: absolute; top: 2px; right: 2px; display: flex; padding: 3px; border: none; border-radius: 50%;
+      background: none; color: var(--secondary-text-color); opacity: 0.6; cursor: pointer; }
+    button.kz-aus:hover { opacity: 1; background: var(--card-background-color, #fff); }
+    button.kz-aus ha-icon { --mdc-icon-size: 16px; }
+    .knoepfe button.leise { border-color: var(--divider-color); color: var(--secondary-text-color); }
+    .aus-zeile { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+    .aus-zeile .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .aus-zeile .wann { display: block; font-size: 0.78em; color: var(--secondary-text-color); }
+    .aus-zeile .knoepfe { margin: 0; flex: none; }
     details.befund { border: none; margin: 4px 0; }
     details.befund > summary { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; list-style: none; padding: 4px 0; }
     details.befund > summary ha-icon { --mdc-icon-size: 20px; flex: none; }
@@ -496,14 +511,21 @@
         + `<span class="mitte"><span class="name">${esc(b.name)}</span><span class="unter">${esc(b.zusammenfassung || "")}</span></span>`
         + (status !== "ok" && status !== "inaktiv" ? `<span class="chip" style="background:${FARBE[status]}">${n || ""} ${esc(STUFE_TEXT[status])}</span>` : "")
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
+      const extra = attr.extra || {};
       if (attr.aktiv === false) {
         html += `<div class="leer">${esc(attr.zusammenfassung || "Nicht eingerichtet.")} In den Optionen der Integration einstellbar.</div>`;
+        if (b.key === "geraete") html += this._ausgeblendetHtml(extra.geraete_ausgeblendet);
       } else {
         const kz = attr.kennzahlen || [];
         if (kz.length) {
           html += `<div class="kennzahlen">`;
           for (const k of kz) {
-            html += `<div class="kz"><div class="n">${esc(k.name)}</div><div class="w">${esc(k.text)}</div>`
+            // weitere Geräte (Messsteckdosen): lassen sich für immer ausblenden
+            const geraet = b.key === "geraete" && String(k.key || "").startsWith("weitere_") ? String(k.key).slice(8) : "";
+            html += `<div class="kz${geraet ? " mit-aus" : ""}">`
+              + (geraet ? `<button class="kz-aus" data-aktion="geraet_ausblenden" data-geraet="${esc(geraet)}" data-name="${esc(k.name)}" `
+                + `title="Gerät für immer ausblenden" aria-label="${esc(k.name)} ausblenden"><ha-icon icon="mdi:eye-off-outline"></ha-icon></button>` : "")
+              + `<div class="n">${esc(k.name)}</div><div class="w">${esc(k.text)}</div>`
               + (k.vergleich ? `<div class="v">${esc(k.vergleich)}</div>` : "") + `</div>`;
           }
           html += `</div>`;
@@ -511,8 +533,10 @@
         if (b.key === "heizung" && attr.extra && Array.isArray(attr.extra.raeume) && attr.extra.raeume.length) {
           html += this._raeumeHtml(attr.extra.raeume);
         }
-        if (b.key === "geraete" && attr.extra && Array.isArray(attr.extra.geraete_daten) && attr.extra.geraete_daten.length) {
-          html += this._geraeteHtml(attr.extra.geraete_daten);
+        if (b.key === "geraete") {
+          const daten = Array.isArray(extra.geraete_daten) ? extra.geraete_daten : [];
+          const aus = Array.isArray(extra.geraete_ausgeblendet) ? extra.geraete_ausgeblendet : [];
+          if (daten.length || aus.length) html += this._geraeteHtml(daten, aus);
         }
         if (!befunde.length) html += `<div class="leer">Keine Befunde – alles im grünen Bereich.</div>`;
         for (const f of befunde) html += this._befundHtml(f);
@@ -520,8 +544,9 @@
       return `${html}</div></details>`;
     }
 
-    /** Gerätedaten je Gerät: Hersteller/Modell, Verbrauch laut Energielabel …, Foto vom Typenschild. */
-    _geraeteHtml(liste) {
+    /** Gerätedaten je Gerät: Hersteller/Modell, Verbrauch laut Energielabel …, Foto vom Typenschild; weitere Geräte
+     *  lassen sich für immer ausblenden, die ausgeblendeten stehen darunter. */
+    _geraeteHtml(liste, ausgeblendet = []) {
       const eingetragen = liste.filter((g) => g.hersteller_modell || g.etikett_kwh || g.foto).length;
       let html = `<details class="hilfe geraete" data-k="geraete_daten"${this._istOffen("geraete_daten", false) ? " open" : ""}>`
         + `<summary>Gerätedaten und Typenschilder (${eingetragen} von ${liste.length} eingetragen)</summary>`;
@@ -554,6 +579,8 @@
           + `<ha-icon icon="mdi:camera-outline"></ha-icon>${g.foto ? "Neu fotografieren" : "Typenschild fotografieren"}</label>`
           + `<label class="knopf"><input type="file" accept="image/*" data-typenschild="${esc(g.key)}" hidden>`
           + `<ha-icon icon="mdi:image-outline"></ha-icon>Foto auswählen</label>`
+          + (g.ausblendbar ? `<button class="leise" data-aktion="geraet_ausblenden" data-geraet="${esc(g.key)}" data-name="${esc(g.name)}">`
+            + `<ha-icon icon="mdi:eye-off-outline"></ha-icon>Ausblenden</button>` : "")
           + `</div>`
           + (this._geraetMeldung && this._geraetMeldung.key === g.key ? `<div class="meldung">${esc(this._geraetMeldung.text)}</div>` : "")
           + `</div></details>`;
@@ -561,7 +588,31 @@
       html += `<p class="meldung">Das Typenschild sitzt beim Kühlschrank meist innen an der Seitenwand (oft hinter dem Gemüsefach), `
         + `bei Waschmaschine und Trockner in der Tür bzw. hinter der Klappe unten, beim Geschirrspüler am Türrand. Mit Hersteller und `
         + `Modell lässt sich der Verbrauch laut Energielabel in der EU-Datenbank EPREL nachschlagen.</p>`;
-      return `${html}</details>`;
+      return `${html}${this._ausgeblendetHtml(ausgeblendet)}</details>`;
+    }
+
+    /** Gerät für immer ausblenden (nach Rückfrage) oder wieder einblenden. */
+    async _geraetAusblenden(key, name, einblenden = false) {
+      // eslint-disable-next-line no-alert
+      if (!einblenden && !confirm(ausblendenFrage(name || key))) return false;
+      return this._dienst("geraet_ausblenden", einblenden ? { geraet: key, einblenden: true } : { geraet: key });
+    }
+
+    /** Für immer ausgeblendete Geräte – jedes lässt sich wieder einblenden. */
+    _ausgeblendetHtml(liste) {
+      if (!Array.isArray(liste) || !liste.length) return "";
+      let html = `<details class="geraet" data-k="g_aus"${this._istOffen("g_aus", false) ? " open" : ""}><summary>`
+        + `<span class="t">Ausgeblendete Geräte</span><span class="euro">${liste.length}</span></summary><div class="koerper">`
+        + `<p class="meldung">Werden nicht ausgewertet und nicht angezeigt – auch nicht, wenn die Erkennung sie wieder vorschlägt. `
+        + `Gerätedaten und Fotos bleiben gespeichert.</p>`;
+      for (const g of liste) {
+        const seit = datum(g.seit);
+        html += `<div class="aus-zeile"><div class="t">${esc(g.name || g.key)}`
+          + `<span class="wann">${esc(g.key)}${seit ? ` · seit ${esc(tagKurz(seit))}` : ""}</span></div>`
+          + `<div class="knoepfe klein"><button data-aktion="geraet_einblenden" data-geraet="${esc(g.key)}">`
+          + `<ha-icon icon="mdi:eye-outline"></ha-icon>Wieder einblenden</button></div></div>`;
+      }
+      return `${html}</div></details>`;
     }
 
     /** Meldung beim Gerät anzeigen; Erfolgsmeldungen verschwinden nach einer Weile wieder. */
@@ -880,6 +931,10 @@
               this._meldung(el.dataset.geraet, "Gerätedaten gespeichert.", 15000);
             }
             el.disabled = false;
+          } else if (aktion === "geraet_ausblenden" || aktion === "geraet_einblenden") {
+            el.disabled = true;
+            await this._geraetAusblenden(el.dataset.geraet, el.dataset.name, aktion === "geraet_einblenden");
+            el.disabled = false;
           } else if (aktion === "verlauf_laden") {
             await this._verlaufLaden(Number(el.dataset.wert) || VERLAUF_TAGE[0]);
           } else if (aktion === "verlauf_filter") {
@@ -997,7 +1052,8 @@
     });
   }
   globalThis.hausanalyseKarte = {
-    ordnen, miniMarkdown, esc, RANG, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, HausanalyseKarte,
+    ordnen, miniMarkdown, esc, RANG, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, ausblendenFrage,
+    HausanalyseKarte,
   };
   console.info(`%c HAUSANALYSE-KARTE %c ${VERSION} `, "color:#fff;background:#43a047", "color:#43a047");
 })();

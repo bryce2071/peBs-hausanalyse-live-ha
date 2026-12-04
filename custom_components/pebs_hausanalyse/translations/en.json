@@ -344,6 +344,20 @@
           "description": "Delete all data and the photo of this appliance."
         }
       }
+    },
+    "geraet_ausblenden": {
+      "name": "Hide appliance",
+      "description": "Permanently hides an additional appliance: it is no longer analysed or shown, even if detection suggests it again. Appliance data and photo are kept; “Show again” brings it back.",
+      "fields": {
+        "geraet": {
+          "name": "Appliance",
+          "description": "Energy entity of the additional appliance, e.g. sensor.smart_plug_energy. Fridge, washing machine, dryer and dishwasher are set in the options."
+        },
+        "einblenden": {
+          "name": "Show again",
+          "description": "Analyse and show a hidden appliance again."
+        }
+      }
     }
   }
 }

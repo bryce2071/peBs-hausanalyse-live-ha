@@ -437,3 +437,116 @@ async def test_geraetedaten_und_typenschild(monkeypatch):
     await a.async_geraet_angaben("kuehlschrank", {}, loeschen=True)
     assert "kuehlschrank" not in a.zustand["geraete"] and await bild.async_image() is None
     assert "waschmaschine" in ha_attrappe.Store.gespeichert["pebs_hausanalyse.e3"]["geraete"]
+
+
+async def test_geraete_dauerhaft_ausblenden(monkeypatch):
+    """Ein unsinniges weiteres Gerät für immer ausblenden: weg aus Analyse, Karte und Bildern – bleibt so nach dem
+    Neustart – und lässt sich wieder einblenden."""
+    from types import SimpleNamespace as NS
+
+    from pebs_hausanalyse import image
+    from pebs_hausanalyse.const import SIGNAL_GERAETE
+
+    hass, D = _hass_mit_haus()
+    geholt = []
+
+    async def holen(_hass, opt, *_a, **_k):
+        geholt.append(list(opt.get("weitere_geraete") or []))
+        return {"stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
+                "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {}, "fuehler": []}
+
+    monkeypatch.setattr(datenquellen, "alles_holen", holen)
+    optionen = {**hausdaten.CFG, "weitere_geraete": ["sensor.nas", "sensor.smart_plug_2302_energy"]}
+    hass.states.setzen("sensor.smart_plug_2302_energy", "1.5", {"friendly_name": "smart plug 2302 energy"})
+    nas = hass.states.get("sensor.nas")
+    hass.states.setzen("sensor.nas", nas.state, {**nas.attributes, "friendly_name": "S Nas kWh"}, nas.last_changed)
+
+    def bild(slug, eintrag_id="e4", domain="image"):
+        return NS(entity_id=f"{domain}.hausanalyse_typenschild_{slug}", domain=domain, unique_id=f"pebs_hausanalyse_typenschild_{slug}",
+                  config_entry_id=eintrag_id, disabled_by=None, device_id=None)
+
+    # Bilder aus früheren Läufen; „alt“ gehört zu keinem eingestellten Gerät mehr, der Sensor ist keins
+    hass.registry = {b.entity_id: b for b in (bild("kuehlschrank"), bild("nas"), bild("alt"), bild("x", "andere"),
+                                              NS(entity_id="sensor.hausanalyse_status", domain="sensor", disabled_by=None,
+                                                 device_id=None, unique_id="pebs_hausanalyse_status", config_entry_id="e4"))}
+    eintrag = ha_attrappe.ConfigEntry(options=optionen, entry_id="e4")
+    a = koordinator.Hausanalyse(hass, eintrag)
+    eintrag.runtime_data = a
+    await a.async_laden()
+    angelegt = []
+    await image.async_setup_entry(hass, eintrag, angelegt.extend)
+    assert {b.key for b in angelegt} == {"kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "sensor.nas",
+                                         "sensor.smart_plug_2302_energy"}
+    assert "image.hausanalyse_typenschild_alt" not in hass.registry  # verwaist: entfernt
+    assert {"image.hausanalyse_typenschild_x", "sensor.hausanalyse_status", "image.hausanalyse_typenschild_nas"} <= set(hass.registry)
+    await a.async_start()
+    await a.async_analysieren("Test")
+    kz = {k["key"] for k in a.ergebnis["bereiche"]["geraete"]["kennzahlen"]}
+    assert "weitere_sensor.nas" in kz
+    daten = {g["key"]: g for g in a.ergebnis["bereiche"]["geraete"]["extra"]["geraete_daten"]}
+    assert daten["sensor.smart_plug_2302_energy"]["ausblendbar"] and not daten["kuehlschrank"]["ausblendbar"]
+    assert "geraete_ausgeblendet" not in a.ergebnis["bereiche"]["geraete"]["extra"]
+
+    # über den Dienst ausblenden (wie die Karte)
+    init = _init_modul()
+    hass.config_entries = NS(async_entries=lambda domain: [eintrag])
+    await init.async_setup(hass, {})
+    dienst = hass.services.registriert[("pebs_hausanalyse", "geraet_ausblenden")]
+    erg = await dienst(NS(data={"geraet": "sensor.nas", "einblenden": False}))
+    assert erg["ausgeblendet"] is True and [g["key"] for g in erg["ausgeblendete"]] == ["sensor.nas"]
+    assert erg["ausgeblendete"][0]["name"] == a._anzeigename("sensor.nas") and erg["ausgeblendete"][0]["seit"]
+    assert "sensor.nas" not in dict(a.geraete_liste())
+    assert a.wirksame_optionen()["weitere_geraete"] == ["sensor.smart_plug_2302_energy"]
+    assert a.opt["weitere_geraete"] == ["sensor.nas", "sensor.smart_plug_2302_energy"]  # Optionen bleiben unverändert
+    bereich = a.ergebnis["bereiche"]["geraete"]
+    assert "weitere_sensor.nas" not in {k["key"] for k in bereich["kennzahlen"]}
+    assert "sensor.nas" not in {g["key"] for g in bereich["extra"]["geraete_daten"]}
+    assert [g["key"] for g in bereich["extra"]["geraete_ausgeblendet"]] == ["sensor.nas"]
+    assert not any("sensor.nas" in b["id"] for b in a.ergebnis["befunde"])
+    assert "image.hausanalyse_typenschild_nas" not in hass.registry  # Bild entfernt
+    # nochmal ausblenden schadet nicht; die vier Hauptgeräte und Unbekanntes gehen nicht
+    await dienst(NS(data={"geraet": "sensor.nas", "einblenden": False}))
+    for falsch in ({"geraet": "kuehlschrank"}, {"geraet": "sensor.unbekannt"}, {"geraet": "sensor.smart_plug_2302_energy", "einblenden": True}):
+        with pytest.raises(ha_attrappe.ServiceValidationError):
+            await dienst(NS(data={"einblenden": False, **falsch}))
+    # eine volle Analyse holt das ausgeblendete Gerät gar nicht erst
+    await a.async_analysieren("Test", voll=True)
+    assert geholt[-1] == ["sensor.smart_plug_2302_energy"]
+
+    # für immer: nach dem Neustart weiter ausgeblendet, das Bild entsteht nicht neu
+    await a.async_speichern()
+    assert "sensor.nas" in ha_attrappe.Store.gespeichert["pebs_hausanalyse.e4"]["geraete_aus"]
+    for abmelden in eintrag.beim_entladen:
+        abmelden()
+    eintrag2 = ha_attrappe.ConfigEntry(options=optionen, entry_id="e4")
+    a2 = koordinator.Hausanalyse(hass, eintrag2)
+    eintrag2.runtime_data = a2
+    hass.config_entries = NS(async_entries=lambda domain: [eintrag2])
+    await a2.async_laden()
+    angelegt2 = []
+    await image.async_setup_entry(hass, eintrag2, angelegt2.extend)
+    assert "sensor.nas" not in {b.key for b in angelegt2} and "sensor.nas" not in dict(a2.geraete_liste())
+    assert [g["key"] for g in a2.ausgeblendete_geraete()] == ["sensor.nas"]
+    # gibt es die Entität nicht mehr, bleibt der Name vom Ausblenden
+    gemerkt = a2.zustand["geraete_aus"]["sensor.nas"]["name"]
+    assert gemerkt == "S Nas kWh"
+    zustand_nas = hass.states.daten.pop("sensor.nas")
+    assert a2.ausgeblendete_geraete()[0]["name"] == gemerkt
+    hass.states.daten["sensor.nas"] = zustand_nas
+    # steht es nicht mehr in den Optionen, taucht es auch nicht in der Liste zum Einblenden auf
+    a2.opt = {**a2.opt, "weitere_geraete": ["sensor.smart_plug_2302_energy"]}
+    assert a2.ausgeblendete_geraete() == []
+    a2.opt = {**a2.opt, "weitere_geraete": optionen["weitere_geraete"]}
+
+    # wieder einblenden: Bild und Auswertung sind zurück, die Statistik wird neu geholt
+    await a2.async_start()
+    erg = await hass.services.registriert[("pebs_hausanalyse", "geraet_ausblenden")](NS(data={"geraet": "sensor.nas", "einblenden": True}))
+    assert erg["ausgeblendet"] is False and erg["ausgeblendete"] == []
+    assert "sensor.nas" in dict(a2.geraete_liste()) and "sensor.nas" in {b.key for b in angelegt2}
+    assert geholt[-1] == ["sensor.nas", "sensor.smart_plug_2302_energy"]
+    assert "weitere_sensor.nas" in {k["key"] for k in a2.ergebnis["bereiche"]["geraete"]["kennzahlen"]}
+    assert "geraete_ausgeblendet" not in a2.ergebnis["bereiche"]["geraete"]["extra"]
+    assert [s for s, _ in ha_attrappe.SIGNAL_HOERER].count(SIGNAL_GERAETE) == 1
+    for abmelden in eintrag2.beim_entladen:
+        abmelden()
+    assert SIGNAL_GERAETE not in [s for s, _ in ha_attrappe.SIGNAL_HOERER]

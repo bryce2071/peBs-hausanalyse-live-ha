@@ -225,6 +225,10 @@ class ConfigEntry:
         self.entry_id = entry_id
         self.state = ConfigEntryState.LOADED
         self.runtime_data: Any = None
+        self.beim_entladen: list[Callable[[], Any]] = []
+
+    def async_on_unload(self, funktion: Callable[[], Any]) -> None:
+        self.beim_entladen.append(funktion)
 
     def __class_getitem__(cls, _item: Any) -> type:
         return cls
@@ -384,6 +388,26 @@ class UnitOfTemperature(StrEnum):
     CELSIUS = "°C"
 
 
+SIGNAL_HOERER: list[tuple[str, Callable[..., Any]]] = []
+
+
+def async_dispatcher_connect(hass: Any, signal: str, funktion: Callable[..., Any]) -> Callable[[], None]:
+    eintrag = (signal, funktion)
+    SIGNAL_HOERER.append(eintrag)
+    return lambda: SIGNAL_HOERER.remove(eintrag) if eintrag in SIGNAL_HOERER else None
+
+
+def async_dispatcher_send(hass: Any, signal: str, *daten: Any) -> None:
+    for s, funktion in list(SIGNAL_HOERER):
+        if s == signal:
+            funktion(*daten)
+
+
+def _entitaeten_register(hass: Any) -> types.SimpleNamespace:
+    eintraege = getattr(hass, "registry", {})
+    return types.SimpleNamespace(async_get=eintraege.get, entities=eintraege, async_remove=lambda eid: eintraege.pop(eid, None))
+
+
 def installieren() -> None:
     _modul("voluptuous", Schema=Schema, Required=Required, Optional=Optional, In=_durchreichen, All=_durchreichen,
            Coerce=_durchreichen, Range=_durchreichen, Invalid=Exception)
@@ -401,17 +425,17 @@ def installieren() -> None:
            EntitySelector=_Selektor, EntitySelectorConfig=_Konfig)
     _modul("homeassistant.helpers.device_registry", DeviceEntryType=DeviceEntryType, DeviceInfo=DeviceInfo,
            async_get=lambda hass: types.SimpleNamespace(async_get=lambda _id: getattr(hass, "geraete", {}).get(_id)))
-    _modul("homeassistant.helpers.entity_registry",
-           async_get=lambda hass: types.SimpleNamespace(async_get=lambda _eid: getattr(hass, "registry", {}).get(_eid),
-                                                        entities=getattr(hass, "registry", {})),
+    _modul("homeassistant.helpers.entity_registry", async_get=_entitaeten_register,
+           async_entries_for_config_entry=lambda reg, entry_id: [e for e in list(reg.entities.values())
+                                                                 if getattr(e, "config_entry_id", None) == entry_id],
            async_entries_for_device=lambda reg, device_id: [], EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated")
     _modul("homeassistant.helpers.area_registry", async_get=lambda hass: types.SimpleNamespace(
         async_get_area=lambda _id: None, async_list_areas=lambda: []))
     _modul("homeassistant.helpers.floor_registry", async_get=lambda hass: types.SimpleNamespace(async_get_floor=lambda _id: None))
     _modul("homeassistant.helpers.config_validation", config_entry_only_config_schema=lambda d: None, string=str, boolean=bool)
     _modul("homeassistant.helpers.typing", ConfigType=dict)
-    _modul("homeassistant.helpers.dispatcher", async_dispatcher_send=lambda hass, signal, *daten: None,
-           async_dispatcher_connect=lambda hass, signal, f: (lambda: None))
+    _modul("homeassistant.helpers.dispatcher", async_dispatcher_send=async_dispatcher_send,
+           async_dispatcher_connect=async_dispatcher_connect)
     _modul("homeassistant.helpers.event", async_call_later=lambda *a, **k: (lambda: None),
            async_track_time_change=lambda *a, **k: (lambda: None), async_track_time_interval=lambda *a, **k: (lambda: None),
            async_track_state_change_event=async_track_state_change_event)

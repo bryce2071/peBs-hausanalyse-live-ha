@@ -16,7 +16,7 @@ globalThis.document = { createElement: () => ({}) };
 
 require(path.join(__dirname, "..", "custom_components", "pebs_hausanalyse", "frontend", "hausanalyse-karte.js"));
 const {
-  ordnen, miniMarkdown, esc, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, HausanalyseKarte,
+  ordnen, miniMarkdown, esc, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, ausblendenFrage, HausanalyseKarte,
 } = globalThis.hausanalyseKarte;
 
 const bereiche = [
@@ -69,7 +69,7 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
     },
     callWS: async (nachricht) => {
       aufrufe.push(nachricht);
-      return { response: { eintraege: [{ ...befund, id: "x@1", bereich: "heizung", seit: jetzt.toISOString(), bis: null }], gespeichert: 1 } };
+      return { response: { eintraege: [{ ...befund, id: "x@1", bereich: "heizung", seit: new Date().toISOString(), bis: null }], gespeichert: 1 } };
     },
     callService: async () => {},
   };
@@ -99,20 +99,27 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
 
   // Gerätedaten: Formular je Gerät, Foto vom Typenschild über die Bild-Entität, Hochladen
   const gesendet = [];
+  const dienste = [];
   const hass2 = {
     states: {
       "sensor.hausanalyse_status": { state: "hinweis", last_updated: "3", attributes: {
         zusammenfassung: "z", bereiche: [{ key: "geraete", name: "Haushaltsgeräte", status: "hinweis", entity_id: "sensor.hausanalyse_geraete" }] } },
-      "sensor.hausanalyse_geraete": { state: "hinweis", last_updated: "3", attributes: { kennzahlen: [], befunde: [], extra: { geraete_daten: [
+      "sensor.hausanalyse_geraete": { state: "hinweis", last_updated: "3", attributes: { kennzahlen: [
+        { key: "kuehlschrank", name: "Kühlschrank je Tag", text: "1,95 kWh" },
+        { key: "weitere_sensor.nas", name: "NAS", text: "0,43 kWh/Tag", vergleich: "≈ 59 € im Jahr" },
+      ], befunde: [], extra: { geraete_daten: [
         { key: "kuehlschrank", name: "Kühlschrank", bild: "image.hausanalyse_typenschild_kuehlschrank", einheit: "kWh/Jahr",
-          einheit_hilfe: "vom Label", hersteller_modell: "Bosch <KGV36>", etikett_kwh: 300.5, baujahr: 2008, foto: "2026-12-04T20:00:00+01:00" },
-        { key: "sensor.nas", name: "NAS", bild: "image.hausanalyse_typenschild_nas", einheit: "kWh/Jahr", einheit_hilfe: "" },
+          einheit_hilfe: "vom Label", hersteller_modell: "Bosch <KGV36>", etikett_kwh: 300.5, baujahr: 2008, foto: "2026-12-04T20:00:00+01:00",
+          ausblendbar: false },
+        { key: "sensor.nas", name: "NAS", bild: "image.hausanalyse_typenschild_nas", einheit: "kWh/Jahr", einheit_hilfe: "", ausblendbar: true },
+      ], geraete_ausgeblendet: [
+        { key: "sensor.smart_plug_2302_energy", name: "smart plug <2302> energy", seit: "2026-12-04T23:50:00+01:00" },
       ] } } },
       "image.hausanalyse_typenschild_kuehlschrank": { state: "2026-12-04T19:00:00+00:00", attributes: {
         entity_picture: "/api/image_proxy/image.hausanalyse_typenschild_kuehlschrank?token=abc" } },
     },
     callWS: async () => ({ response: {} }),
-    callService: async () => {},
+    callService: async (domain, dienst, daten) => { dienste.push({ domain, dienst, daten }); },
     fetchWithAuth: async (url, init) => {
       gesendet.push({ url, init });
       return { ok: true, json: async () => ({ geraet: "kuehlschrank" }) };
@@ -131,6 +138,39 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
   assert.ok(html.includes('src="/api/image_proxy/image.hausanalyse_typenschild_kuehlschrank?token=abc&amp;v=2026-12-04T20%3A00%3A00%2B01%3A00"'));
   assert.ok(html.includes('capture="environment" data-typenschild="kuehlschrank"') && html.includes('data-typenschild="sensor.nas"'));
   assert.ok(html.includes('data-aktion="geraet_speichern" data-geraet="sensor.nas"') && html.includes("noch nichts eingetragen"));
+  // Ausblenden: nur weitere Geräte – in den Gerätedaten und als kleiner Knopf in ihrer Kachel; darunter die ausgeblendeten
+  assert.ok(html.includes('<button class="leise" data-aktion="geraet_ausblenden" data-geraet="sensor.nas" data-name="NAS">'));
+  assert.ok(!html.includes('data-aktion="geraet_ausblenden" data-geraet="kuehlschrank"'));
+  assert.ok(html.includes('<div class="kz mit-aus"><button class="kz-aus" data-aktion="geraet_ausblenden" data-geraet="sensor.nas" data-name="NAS"'));
+  assert.ok(html.includes('<div class="kz"><div class="n">Kühlschrank je Tag</div>'));
+  assert.ok(html.includes('<span class="t">Ausgeblendete Geräte</span><span class="euro">1</span>'));
+  assert.ok(html.includes("smart plug &lt;2302&gt; energy<span class=\"wann\">sensor.smart_plug_2302_energy · seit 04.12.</span>"));
+  assert.ok(html.includes('data-aktion="geraet_einblenden" data-geraet="sensor.smart_plug_2302_energy"'));
+  assert.ok(ausblendenFrage("NAS").startsWith("„NAS“ für immer ausblenden?"));
+  // erst nach der Rückfrage wird ausgeblendet; einblenden geht ohne
+  const fragen = [];
+  globalThis.confirm = (text) => { fragen.push(text); return false; };
+  assert.equal(await karte2._geraetAusblenden("sensor.nas", "NAS"), false);
+  assert.equal(dienste.length, 0);
+  globalThis.confirm = (text) => { fragen.push(text); return true; };
+  assert.equal(await karte2._geraetAusblenden("sensor.nas", "NAS"), true);
+  assert.equal(await karte2._geraetAusblenden("sensor.smart_plug_2302_energy", "", true), true);
+  assert.equal(fragen.length, 2);
+  assert.deepEqual(dienste, [
+    { domain: "pebs_hausanalyse", dienst: "geraet_ausblenden", daten: { geraet: "sensor.nas" } },
+    { domain: "pebs_hausanalyse", dienst: "geraet_ausblenden", daten: { geraet: "sensor.smart_plug_2302_energy", einblenden: true } },
+  ]);
+  delete globalThis.confirm;
+  // ist sonst nichts übrig, bleibt die Liste zum Einblenden trotzdem erreichbar
+  const karteLeer = new HausanalyseKarte();
+  karteLeer.setConfig({});
+  karteLeer._offen.set("b|geraete", true);
+  karteLeer.hass = { ...hass2, states: { ...hass2.states, "sensor.hausanalyse_geraete": { state: "inaktiv", last_updated: "4", attributes: {
+    aktiv: false, zusammenfassung: "Keine Geräte mit Messsteckdose eingerichtet.", extra: { geraete_ausgeblendet: [
+      { key: "sensor.nas", name: "NAS" }] } } } } };
+  html = karteLeer.shadowRoot.innerHTML;
+  assert.ok(html.includes("Keine Geräte mit Messsteckdose eingerichtet.") && html.includes('data-aktion="geraet_einblenden" data-geraet="sensor.nas"'));
+  assert.ok(html.includes('<span class="wann">sensor.nas</span>'));
   // Entwurf bleibt beim Neuzeichnen erhalten
   karte2._entwuerfe.set("g|sensor.nas|hersteller_modell", "Synology DS920+");
   karte2._zeichnen();

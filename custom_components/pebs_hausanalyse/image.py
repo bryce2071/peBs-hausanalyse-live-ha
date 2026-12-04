@@ -1,4 +1,7 @@
-"""Bilder: das Foto vom Typenschild je Gerät (über die Karte hochgeladen, liegt in config/pebs_hausanalyse/)."""
+"""Bilder: das Foto vom Typenschild je Gerät (über die Karte hochgeladen, liegt in config/pebs_hausanalyse/).
+
+Ausgeblendete Geräte haben kein Bild – beim Aus- bzw. Einblenden wird es entfernt bzw. neu angelegt.
+"""
 
 from __future__ import annotations
 
@@ -8,18 +11,47 @@ from pathlib import Path
 from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .analyse.energie import geraet_slug
-from .const import DOMAIN, SIGNAL_NEU, SIGNAL_TYPENSCHILD
+from .const import DOMAIN, SIGNAL_GERAETE, SIGNAL_NEU, SIGNAL_TYPENSCHILD
 from .koordinator import Hausanalyse
+
+PRAEFIX = f"{DOMAIN}_typenschild_"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     a: Hausanalyse = entry.runtime_data
-    async_add_entities([Typenschild(hass, a, key, name) for key, name in a.geraete_liste()])
+    bilder: dict[str, Typenschild] = {}
+
+    @callback
+    def abgleichen() -> None:
+        bilder_abgleichen(hass, entry, a, bilder, async_add_entities)
+
+    abgleichen()
+    entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_GERAETE, abgleichen))
+
+
+@callback
+def bilder_abgleichen(hass: HomeAssistant, entry: ConfigEntry, a: Hausanalyse, bilder: dict[str, Typenschild],
+                      async_add_entities: AddConfigEntryEntitiesCallback) -> None:
+    """Je Gerät der Liste ein Bild: neue anlegen; Bilder ausgeblendeter (oder nicht mehr eingestellter) Geräte ganz
+    entfernen – auch aus der Entitätsliste, damit dort nichts „nicht mehr verfügbar“ zurückbleibt."""
+    soll = dict(a.geraete_liste())
+    neu = [Typenschild(hass, a, key, name) for key, name in soll.items() if key not in bilder]
+    bilder.update((b.key, b) for b in neu)
+    if neu:
+        async_add_entities(neu)
+    for key in [k for k in bilder if k not in soll]:
+        bilder.pop(key)
+    bleiben = {f"{PRAEFIX}{geraet_slug(k)}" for k in soll}
+    reg = er.async_get(hass)
+    for eintrag in er.async_entries_for_config_entry(reg, entry.entry_id):
+        if eintrag.domain == "image" and str(eintrag.unique_id).startswith(PRAEFIX) and eintrag.unique_id not in bleiben:
+            reg.async_remove(eintrag.entity_id)
 
 
 class Typenschild(ImageEntity):
@@ -34,7 +66,7 @@ class Typenschild(ImageEntity):
         self.a = a
         self.key = key
         slug = geraet_slug(key)
-        self._attr_unique_id = f"{DOMAIN}_typenschild_{slug}"
+        self._attr_unique_id = f"{PRAEFIX}{slug}"
         self.entity_id = f"image.hausanalyse_typenschild_{slug}"
         self._attr_name = f"Typenschild {name}"
         self._attr_device_info = a.geraet_info()

@@ -208,7 +208,10 @@ def _sonnenstrom(D: Daten, B: Bereich, arten: dict[str, str]) -> None:
 def analysieren(D: Daten) -> Bereich:
     B = Bereich(KEY, "Haushaltsgeräte", "mdi:washing-machine")
     arten = {art: D.c(art) for art in ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler") if D.c(art)}
-    weitere = D.liste("weitere_geraete")
+    weitere = D.liste("weitere_geraete")  # ohne die dauerhaft ausgeblendeten
+    # ausgeblendete Geräte für die Karte (dort lassen sie sich wieder einblenden) – auch, wenn sonst nichts übrig ist
+    if D.meta.get("geraete_aus"):
+        B.extra["geraete_ausgeblendet"] = [dict(g) for g in D.meta["geraete_aus"]]
     if not arten and not weitere:
         B.aktiv = False
         B.zusammenfassung = "Keine Geräte mit Messsteckdose eingerichtet."
@@ -226,7 +229,7 @@ def analysieren(D: Daten) -> Bereich:
     # Gerätedaten für die Karte (Eingabe und Foto vom Typenschild)
     liste = [(art, GERAETE_NAMEN[art]) for art in arten] + [(eid, D.name(eid)) for eid in weitere]
     B.extra["geraete_daten"] = [
-        {"key": key, "name": name, "bild": f"image.hausanalyse_typenschild_{geraet_slug(key)}",
+        {"key": key, "name": name, "bild": f"image.hausanalyse_typenschild_{geraet_slug(key)}", "ausblendbar": key not in arten,
          "einheit": ETIKETT.get(key, ETIKETT_WEITERE)[0], "einheit_hilfe": ETIKETT.get(key, ETIKETT_WEITERE)[1],
          **{f: (angaben.get(key) or {}).get(f) for f in ("hersteller_modell", "art", "baujahr", "klasse", "etikett_kwh", "notiz",
                                                        "foto", "geaendert")}}

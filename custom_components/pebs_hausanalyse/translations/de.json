@@ -373,6 +373,20 @@
           "description": "Alle Daten und das Foto dieses Geräts löschen."
         }
       }
+    },
+    "geraet_ausblenden": {
+      "name": "Gerät ausblenden",
+      "description": "Blendet ein weiteres Gerät dauerhaft aus: Es wird nicht mehr ausgewertet und nicht mehr angezeigt – auch nicht, wenn die Erkennung es wieder vorschlägt. Gerätedaten und Foto bleiben gespeichert; mit „Wieder einblenden“ ist es zurück.",
+      "fields": {
+        "geraet": {
+          "name": "Gerät",
+          "description": "Energie-Entität des weiteren Geräts, z. B. sensor.smart_plug_energy. Kühlschrank, Waschmaschine, Trockner und Geschirrspüler stellst du in den Optionen ein."
+        },
+        "einblenden": {
+          "name": "Wieder einblenden",
+          "description": "Ein ausgeblendetes Gerät wieder auswerten und anzeigen."
+        }
+      }
     }
   }
 }

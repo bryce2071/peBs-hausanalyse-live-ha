@@ -15,7 +15,9 @@ globalThis.window = globalThis;
 globalThis.document = { createElement: () => ({}) };
 
 require(path.join(__dirname, "..", "custom_components", "pebs_hausanalyse", "frontend", "hausanalyse-karte.js"));
-const { ordnen, miniMarkdown, esc, verlaufGruppen, zeitraumText, antwortText, HausanalyseKarte } = globalThis.hausanalyseKarte;
+const {
+  ordnen, miniMarkdown, esc, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, HausanalyseKarte,
+} = globalThis.hausanalyseKarte;
 
 const bereiche = [
   { key: "waermepumpe", status: "hinweis" },
@@ -148,6 +150,81 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
   assert.equal(gesendet[0].init.headers["Content-Type"], "image/jpeg");
   assert.ok(karte2.shadowRoot.innerHTML.includes("Foto vom Typenschild gespeichert."));
   clearTimeout(karte2._meldungUhr);
+
+  // Mess-Solltemperatur als Kachel: Wert, „?“ daneben klappt die Erklärung auf, − / + mit Pause vor dem Senden
+  assert.equal(zahlDe(23, 1, 1), "23,0");
+  assert.equal(zahlDe(23.5), "23,5");
+  assert.equal(zahlDe(23), "23");
+  const grenzen = { min: 20, max: 28, step: 0.5, unit_of_measurement: "°C" };
+  assert.equal(stufe(23, 1, grenzen), 23.5);
+  assert.equal(stufe(28, 1, grenzen), 28);
+  assert.equal(stufe(20, -1, grenzen), 20);
+  assert.equal(stufe(23.2, -1, { step: 0.5 }), 22.5);
+  assert.ok(messtempHilfe(grenzen).includes("Einstellbar von 20 bis 28 °C, Standard 24 °C."));
+  const mtGesendet = [];
+  const mtZustand = (state, last_updated) => ({
+    state, last_updated, attributes: { ...grenzen, icon: "mdi:thermometer-check", friendly_name: "Hausanalyse Live Mess-Solltemperatur" },
+  });
+  const hass3 = {
+    states: {
+      "sensor.hausanalyse_status": { state: "ok", last_updated: "1", attributes: { bereiche: [] } },
+      "number.hausanalyse_messtemperatur": mtZustand("23.0", "1"),
+    },
+    callWS: async () => ({ response: {} }),
+    callService: async (domain, dienst, daten) => mtGesendet.push({ domain, dienst, daten }),
+  };
+  const karte3 = new HausanalyseKarte();
+  karte3.setConfig({ nur_messtemperatur: true, titel: "Messtemperatur" });
+  assert.deepEqual(karte3.getGridOptions(), { columns: 6, rows: "auto", min_columns: 4 });
+  assert.equal(karte3.getCardSize(), 2);
+  karte3.hass = hass3;
+  html = karte3.shadowRoot.innerHTML;
+  assert.ok(html.includes('<div class="mt-name" data-aktion="mt_info">Messtemperatur</div>'));
+  assert.ok(html.includes('<div class="mt-wert"><span>23,0 °C</span><button class="frage" data-aktion="mt_hilfe" aria-expanded="false"'));
+  assert.ok(html.includes('<span class="mt-zahl">23 °C</span>') && !html.includes('class="mt-hilfe"'));
+  assert.ok(!html.includes("Heizkörper-Messung") && !html.includes(" disabled>"));
+  // „?“ klappt die Erklärung auf und wieder zu
+  karte3._offen.set("mt_hilfe", true);
+  karte3._zeichnen();
+  html = karte3.shadowRoot.innerHTML;
+  assert.ok(html.includes('aria-expanded="true"') && html.includes('<div class="mt-hilfe"><p>Auf diesen Wert stellt die Hausanalyse'));
+  assert.ok(html.includes('icon="mdi:help-circle"') && html.includes("Einstellbar von 20 bis 28 °C"));
+  karte3._offen.set("mt_hilfe", false);
+  karte3._zeichnen();
+  assert.ok(!karte3.shadowRoot.innerHTML.includes('class="mt-hilfe"'));
+  // zweimal + : sofort 24 °C in der Steuerung, gesendet wird einmal nach der Pause
+  karte3._mtStufe(1);
+  karte3._mtStufe(1);
+  html = karte3.shadowRoot.innerHTML;
+  assert.ok(html.includes('<span class="mt-zahl">24 °C</span>') && html.includes("<span>23,0 °C</span>"));
+  assert.equal(mtGesendet.length, 0);
+  await new Promise((r) => setTimeout(r, 800));
+  assert.deepEqual(mtGesendet, [{ domain: "number", dienst: "set_value", daten: { entity_id: "number.hausanalyse_messtemperatur", value: 24 } }]);
+  // Home Assistant meldet den neuen Wert – der gewählte wird verworfen
+  karte3.hass = { ...hass3, states: { ...hass3.states, "number.hausanalyse_messtemperatur": mtZustand("24.0", "2") } };
+  html = karte3.shadowRoot.innerHTML;
+  assert.ok(html.includes("<span>24,0 °C</span>") && html.includes('<span class="mt-zahl">24 °C</span>'));
+  assert.equal(karte3._mt, null);
+  assert.equal(karte3._mtFrist, null);
+  // als Kachel zählt nur die eigene Entität – eine neue Analyse zeichnet sie nicht neu
+  karte3.shadowRoot.innerHTML = "UNVERÄNDERT";
+  karte3.hass = { ...karte3._hass, states: { ...karte3._hass.states, "sensor.hausanalyse_status": { state: "hinweis", last_updated: "9", attributes: {} } } };
+  assert.equal(karte3.shadowRoot.innerHTML, "UNVERÄNDERT");
+  // an der Grenze ist der Knopf gesperrt, ohne Wert beide
+  karte3.hass = { ...hass3, states: { ...hass3.states, "number.hausanalyse_messtemperatur": mtZustand("28.0", "3") } };
+  html = karte3.shadowRoot.innerHTML;
+  assert.ok(html.includes('data-wert="1" title="Höher" disabled') && !html.includes('data-wert="-1" title="Niedriger" disabled'));
+  karte3._mtStufe(1);
+  assert.equal(karte3._mt, null);
+  karte3.hass = { ...hass3, states: { ...hass3.states, "number.hausanalyse_messtemperatur": mtZustand("unavailable", "4") } };
+  html = karte3.shadowRoot.innerHTML;
+  assert.ok(html.includes("<span>nicht verfügbar</span>") && html.includes('<span class="mt-zahl">–</span>'));
+  assert.equal((html.match(/ disabled>/g) || []).length, 2);
+  // ohne Entität ein Hinweis statt eines Fehlers
+  karte3.hass = { ...hass3, states: { "sensor.hausanalyse_status": hass3.states["sensor.hausanalyse_status"] } };
+  assert.ok(karte3.shadowRoot.innerHTML.includes("Messtemperatur: nicht gefunden"));
+  // die große Karte bleibt wie sie war
+  assert.deepEqual(new HausanalyseKarte().getGridOptions(), {});
   console.log("Karte: alle Prüfungen bestanden");
 })().catch((err) => {
   console.error(err);

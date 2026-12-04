@@ -12,16 +12,19 @@
  *   verlauf: true                  # Verlauf der Befunde anzeigen (Standard: ja)
  *   messung: true                  # Heizkörper-Messung anzeigen (Standard: ja)
  *   nur_messung: false             # nur die Heizkörper-Messung zeigen
+ *   nur_messtemperatur: false      # nur die Mess-Solltemperatur als Kachel: Wert, „?“ daneben klappt die Erklärung
+ *                                  # auf und zu, darunter − / + (der Titel ist dann der Name der Kachel)
  *
  * Wird von der Integration automatisch geladen – eine Ressource ist nicht nötig.
  */
 
 (() => {
-  const VERSION = "1.4.2";
+  const VERSION = "1.5.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
   const MESSUNG = "sensor.hausanalyse_heizkoerper_messung";
+  const MESSTEMP = "number.hausanalyse_messtemperatur";
   const RANG = { ok: 0, info: 1, hinweis: 2, warnung: 3, alarm: 4, inaktiv: -1 };
   const FARBE = {
     ok: "var(--success-color, #43a047)",
@@ -75,6 +78,37 @@
   const uhr = (d) => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   const VERLAUF_TAGE = [14, 30, 90, 400];
   const zahlText = (x) => Number(x).toLocaleString("de-DE", { maximumFractionDigits: 2 });
+  /** Zahl auf Deutsch mit min bis max Nachkommastellen: zahlDe(23, 1, 1) = „23,0“, zahlDe(23.5) = „23,5“. */
+  const zahlDe = (x, min = 0, max = 1) => Number(x).toLocaleString("de-DE", { minimumFractionDigits: min, maximumFractionDigits: max });
+
+  /** Nächster Wert nach − (richtung −1) oder + (richtung 1): auf das Raster der Entität (step) und in ihre Grenzen. */
+  const stufe = (wert, richtung, attr = {}) => {
+    const schritt = Number(attr.step) > 0 ? Number(attr.step) : 0.5;
+    const min = attr.min !== undefined && Number.isFinite(Number(attr.min)) ? Number(attr.min) : -Infinity;
+    const max = attr.max !== undefined && Number.isFinite(Number(attr.max)) ? Number(attr.max) : Infinity;
+    const roh = Math.round((Number(wert) + richtung * schritt) / schritt) * schritt;
+    return Math.min(max, Math.max(min, Math.round(roh * 1000) / 1000));
+  };
+
+  /** Erklärung hinter dem „?“ der Mess-Solltemperatur (Bereich aus der Entität). */
+  const messtempHilfe = (attr = {}) => {
+    const einheit = attr.unit_of_measurement || "°C";
+    const grenzen = Number.isFinite(Number(attr.min)) && Number.isFinite(Number(attr.max)) && attr.min !== undefined && attr.max !== undefined
+      ? `Einstellbar von ${zahlDe(attr.min)} bis ${zahlDe(attr.max)} ${einheit}, Standard 24 ${einheit}.`
+      : `Standard 24 ${einheit}.`;
+    return "<p>Auf diesen Wert stellt die Hausanalyse während einer Messrunde die Funk-Thermostate der gemessenen Heizkörper. "
+      + "Er soll über der Raumtemperatur liegen, damit die Ventile offen bleiben. Dann zeigt die Messung, wie viel warmes "
+      + "Wasser wirklich am Heizkörper ankommt, und nicht, wie stark das Thermostat gerade drosselt.</p><ul>"
+      + "<li>Wirkt erst, wenn eine Messrunde läuft. Änderungen während der Messung gelten sofort.</li>"
+      + "<li>Betroffen sind nur die Thermostate der Heizkörper in der laufenden Runde. Der Raum-Regler dieser Räume "
+      + "(z. B. Thermosmart) macht so lange Pause. Alle 5 Minuten wird nachgestellt, falls jemand am Thermostat dreht.</li>"
+      + "<li>Nach jeder Runde und beim Abbrechen kommen die alten Sollwerte zurück. Heizkörper ohne Funk-Thermostat "
+      + "betrifft das nicht.</li>"
+      + "<li>Faustregel: 2–3 °C über dem, was die Thermostate sonst anzeigen. Sie messen direkt am Heizkörper, dort ist es "
+      + "oft wärmer als im Raum. Wird der Raum fast so warm wie dieser Wert, drosseln die Thermostate – das Ergebnis "
+      + "weist dann darauf hin.</li>"
+      + `<li>${esc(grenzen)}</li></ul>`;
+  };
 
   /** Foto fürs Hochladen verkleinern (längste Seite 2400 px, JPEG) – die Schrift auf dem Typenschild bleibt lesbar. */
   const verkleinern = async (datei, max = 2400) => {
@@ -273,6 +307,36 @@
     details.hilfe > summary { cursor: pointer; color: var(--primary-color); font-size: 0.9em; padding: 4px 0; list-style: none; }
     table.punkte td:first-child { width: 60%; }
     .leer { color: var(--secondary-text-color); padding: 8px 2px; }
+    /* Mess-Solltemperatur als Kachel (nur_messtemperatur) – angelehnt an die Kachel-Karte von Home Assistant */
+    ha-card.kachel { padding: 0; overflow: hidden; }
+    .kachel .leer { padding: 12px; }
+    .mt-kopf { display: flex; align-items: center; gap: 10px; padding: 10px; }
+    .mt-symbol { flex: none; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; padding: 0;
+      border: none; border-radius: 50%; background: none; color: var(--state-icon-color, #44739e); cursor: pointer; }
+    .mt-symbol ha-icon { --mdc-icon-size: 24px; }
+    .mt-text { flex: 1; min-width: 0; }
+    .mt-name { font-size: var(--ha-font-size-m, 14px); font-weight: 500; line-height: 20px; letter-spacing: 0.1px; cursor: pointer;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mt-wert { display: flex; align-items: center; font-size: var(--ha-font-size-s, 12px); line-height: 16px; letter-spacing: 0.4px; }
+    button.frage { display: inline-flex; flex: none; padding: 6px; margin: -6px 0 -6px 2px; border: none; border-radius: 50%;
+      background: none; color: var(--secondary-text-color); cursor: pointer; }
+    button.frage:hover { background: var(--secondary-background-color); }
+    button.frage.an { color: var(--primary-color); }
+    button.frage ha-icon { --mdc-icon-size: 18px; }
+    .mt-hilfe { margin: 0 12px 10px; padding: 8px 12px; border-radius: 10px; background: var(--secondary-background-color);
+      font-size: 0.9em; line-height: 1.45; }
+    .mt-hilfe p { margin: 4px 0; }
+    .mt-hilfe ul { margin: 4px 0; padding-left: 18px; }
+    .mt-hilfe li { margin: 3px 0; }
+    .mt-steuer { position: relative; display: flex; align-items: center; justify-content: space-between; height: 42px;
+      margin: 0 12px 12px; border-radius: 12px; overflow: hidden; }
+    .mt-steuer::before { content: ""; position: absolute; inset: 0; background: var(--disabled-color, #bdbdbd); opacity: 0.2;
+      pointer-events: none; }
+    .mt-steuer button { position: relative; width: 48px; height: 100%; display: flex; align-items: center; justify-content: center;
+      border: none; background: none; color: var(--primary-text-color); cursor: pointer; }
+    .mt-steuer button:disabled { color: var(--disabled-text-color, #bdbdbd); cursor: default; }
+    .mt-steuer button ha-icon { --mdc-icon-size: 20px; }
+    .mt-zahl { position: relative; font-size: var(--ha-font-size-m, 14px); font-weight: 500; }
   `;
 
   class HausanalyseKarte extends HTMLElement {
@@ -289,6 +353,9 @@
       this._entwuerfe = new Map();
       this._spaeter = false;
       this._geraetMeldung = null;
+      this._mt = null; // Mess-Solltemperatur nach − / +, bis Home Assistant den neuen Wert meldet
+      this._mtUhr = null;
+      this._mtFrist = null;
     }
 
     /** Wird gerade in ein Eingabefeld getippt? Dann nicht neu zeichnen (sonst ginge der Text verloren). */
@@ -312,16 +379,23 @@
     }
 
     getCardSize() {
-      return 8;
+      return this._cfg && this._cfg.nur_messtemperatur ? 2 : 8;
+    }
+
+    getGridOptions() {
+      return this._cfg && this._cfg.nur_messtemperatur ? { columns: 6, rows: "auto", min_columns: 4 } : {};
     }
 
     set hass(hass) {
       this._hass = hass;
-      const teile = [STATUS, MESSUNG];
-      const s = hass.states[STATUS];
-      for (const b of (s && s.attributes.bereiche) || []) teile.push(b.entity_id);
-      const m = hass.states[MESSUNG];
-      for (const p of (m && m.attributes.messpunkte) || []) if (p.fuehler) teile.push(p.fuehler);
+      const nurMt = !!(this._cfg && this._cfg.nur_messtemperatur);
+      const teile = nurMt ? [MESSTEMP] : [STATUS, MESSUNG];
+      if (!nurMt) {
+        const s = hass.states[STATUS];
+        for (const b of (s && s.attributes.bereiche) || []) teile.push(b.entity_id);
+        const m = hass.states[MESSUNG];
+        for (const p of (m && m.attributes.messpunkte) || []) if (p.fuehler) teile.push(p.fuehler);
+      }
       const schluessel = teile.map((e) => (hass.states[e] ? hass.states[e].last_updated : "-")).join("|");
       if (schluessel !== this._schluessel) {
         this._schluessel = schluessel;
@@ -376,6 +450,11 @@
 
     _zeichnen() {
       if (!this._hass || !this._cfg) return;
+      if (this._cfg.nur_messtemperatur) {
+        this.shadowRoot.innerHTML = `<style>${STIL}</style>${this._messtempHtml()}`;
+        this._verbinden();
+        return;
+      }
       const status = this._zustand(STATUS);
       const cfg = this._cfg;
       let html = `<style>${STIL}</style><ha-card>`;
@@ -657,6 +736,88 @@
       return `${html}</div></details>`;
     }
 
+    /** Gewählten Wert verwerfen, sobald Home Assistant ihn meldet (oder die Frist abgelaufen ist). */
+    _mtAbgleichen(s) {
+      const zahl = parseFloat(s.state);
+      if (this._mt !== null && !this._mtUhr && Number.isFinite(zahl) && Math.abs(zahl - this._mt) < 1e-6) {
+        this._mt = null;
+        clearTimeout(this._mtFrist);
+        this._mtFrist = null;
+      }
+    }
+
+    _messtempHtml() {
+      const s = this._zustand(MESSTEMP);
+      const name = this._cfg.titel || "Mess-Solltemperatur";
+      if (!s) {
+        return `<ha-card class="kachel"><div class="leer">${esc(name)}: nicht gefunden – ist peBs Hausanalyse Live eingerichtet?</div></ha-card>`;
+      }
+      this._mtAbgleichen(s);
+      const a = s.attributes || {};
+      const einheit = a.unit_of_measurement || "°C";
+      const zahl = parseFloat(s.state);
+      const istZahl = Number.isFinite(zahl);
+      const wert = this._mt !== null ? this._mt : istZahl ? zahl : null;
+      const anzeige = istZahl ? `${zahlDe(zahl, 1, 1)} ${einheit}` : s.state === "unavailable" ? "nicht verfügbar" : "unbekannt";
+      const offen = this._istOffen("mt_hilfe", false);
+      const min = a.min !== undefined && Number.isFinite(Number(a.min)) ? Number(a.min) : -Infinity;
+      const max = a.max !== undefined && Number.isFinite(Number(a.max)) ? Number(a.max) : Infinity;
+      const aus = wert === null;
+      let html = `<ha-card class="kachel"><div class="mt-kopf">`
+        + `<button class="mt-symbol" data-aktion="mt_info" title="Verlauf und Details"><ha-icon icon="${esc(this._cfg.icon || a.icon || "mdi:thermometer-check")}"></ha-icon></button>`
+        + `<div class="mt-text"><div class="mt-name" data-aktion="mt_info">${esc(name)}</div>`
+        + `<div class="mt-wert"><span>${esc(anzeige)}</span>`
+        + `<button class="frage${offen ? " an" : ""}" data-aktion="mt_hilfe" aria-expanded="${offen}" aria-label="Erklärung ${offen ? "zuklappen" : "aufklappen"}" title="Was bewirkt das?">`
+        + `<ha-icon icon="${offen ? "mdi:help-circle" : "mdi:help-circle-outline"}"></ha-icon></button></div></div></div>`;
+      if (offen) html += `<div class="mt-hilfe">${messtempHilfe(a)}</div>`;
+      html += `<div class="mt-steuer">`
+        + `<button data-aktion="mt_stufe" data-wert="-1" title="Niedriger"${aus || wert <= min ? " disabled" : ""}><ha-icon icon="mdi:minus"></ha-icon></button>`
+        + `<span class="mt-zahl">${aus ? "–" : `${esc(zahlDe(wert))} ${esc(einheit)}`}</span>`
+        + `<button data-aktion="mt_stufe" data-wert="1" title="Höher"${aus || wert >= max ? " disabled" : ""}><ha-icon icon="mdi:plus"></ha-icon></button>`
+        + `</div></ha-card>`;
+      return html;
+    }
+
+    /** − / +: Wert sofort zeigen, erst nach einer kurzen Pause an Home Assistant senden (mehrmals tippen = ein Aufruf). */
+    _mtStufe(richtung) {
+      const s = this._zustand(MESSTEMP);
+      if (!s || !this._hass) return;
+      const basis = this._mt !== null ? this._mt : parseFloat(s.state);
+      if (!Number.isFinite(basis)) return;
+      const neu = stufe(basis, richtung, s.attributes || {});
+      if (neu === basis) return;
+      this._mt = neu;
+      clearTimeout(this._mtFrist);
+      this._mtFrist = null;
+      clearTimeout(this._mtUhr);
+      this._mtUhr = setTimeout(() => this._mtSenden(), 700);
+      this._zeichnen();
+    }
+
+    async _mtSenden() {
+      this._mtUhr = null;
+      const wert = this._mt;
+      if (wert === null || !this._hass) return;
+      try {
+        await this._hass.callService("number", "set_value", { entity_id: MESSTEMP, value: wert });
+      } catch (err) {
+        this._mt = null;
+        this._zeichnen();
+        // eslint-disable-next-line no-alert
+        alert(`Fehler: ${err && err.message ? err.message : err}`);
+        return;
+      }
+      // bis Home Assistant den neuen Wert meldet, den gewählten zeigen – höchstens 8 Sekunden
+      this._mtFrist = setTimeout(() => {
+        this._mtFrist = null;
+        if (this._mt === wert && !this._mtUhr) {
+          this._mt = null;
+          this._zeichnen();
+        }
+      }, 8000);
+      this._zeichnen();
+    }
+
     async _verbinden() {
       const root = this.shadowRoot;
       root.querySelectorAll("input[data-typenschild]").forEach((eingabe) => {
@@ -724,6 +885,13 @@
           } else if (aktion === "verlauf_filter") {
             this._nurBeendet = el.dataset.wert === "beendet";
             this._zeichnen();
+          } else if (aktion === "mt_hilfe") {
+            this._offen.set("mt_hilfe", !this._istOffen("mt_hilfe", false));
+            this._zeichnen();
+          } else if (aktion === "mt_stufe") {
+            this._mtStufe(Number(el.dataset.wert) || 0);
+          } else if (aktion === "mt_info") {
+            this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: MESSTEMP }, bubbles: true, composed: true }));
           } else if (aktion === "messung") {
             const wert = el.dataset.wert;
             // eslint-disable-next-line no-alert
@@ -775,6 +943,7 @@
           verlauf: "Verlauf der Befunde anzeigen",
           messung: "Heizkörper-Messung anzeigen",
           nur_messung: "Nur die Heizkörper-Messung zeigen",
+          nur_messtemperatur: "Nur die Mess-Solltemperatur zeigen (Kachel mit Erklärung hinter „?“)",
         })[s.name] || s.name;
         this._form.addEventListener("value-changed", (ev) => {
           this._cfg = { ...this._cfg, ...ev.detail.value };
@@ -808,6 +977,7 @@
         { name: "verlauf", selector: { boolean: {} } },
         { name: "messung", selector: { boolean: {} } },
         { name: "nur_messung", selector: { boolean: {} } },
+        { name: "nur_messtemperatur", selector: { boolean: {} } },
       ];
       this._form.data = this._cfg;
       if (this._hass) this._form.hass = this._hass;
@@ -826,6 +996,8 @@
       documentationURL: "https://github.com/bryce2071/peBs-hausanalyse-live-ha",
     });
   }
-  globalThis.hausanalyseKarte = { ordnen, miniMarkdown, esc, RANG, verlaufGruppen, zeitraumText, antwortText, HausanalyseKarte };
+  globalThis.hausanalyseKarte = {
+    ordnen, miniMarkdown, esc, RANG, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, HausanalyseKarte,
+  };
   console.info(`%c HAUSANALYSE-KARTE %c ${VERSION} `, "color:#fff;background:#43a047", "color:#43a047");
 })();

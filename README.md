@@ -80,6 +80,15 @@ Assistenten, der Modell und Verbrauch abliest); eintragen geht auch per Dienst `
 
    Optional: `bereiche: [waermepumpe, heizung]`, `nur_auffaellig: true`, `verlauf: false`, `messung: false`, `nur_messung: true` – alles auch im visuellen Editor.
 
+   Die Mess-Solltemperatur als eigene Kachel – mit einem **?** neben dem Wert, das die Erklärung auf- und zuklappt
+   (auf jedem Gerät für sich, nach dem Neuladen wieder zu), darunter − / + wie bei der Kachel-Karte:
+
+   ```yaml
+   type: custom:hausanalyse-karte
+   nur_messtemperatur: true
+   titel: Messtemperatur   # optional, Name der Kachel
+   ```
+
 ## Entitäten
 
 | Entität | Inhalt |

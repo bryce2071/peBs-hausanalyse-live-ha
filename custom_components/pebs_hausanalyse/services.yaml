@@ -58,6 +58,57 @@ befund_beantworten:
         text:
           multiline: true
 
+geraet_angaben:
+  fields:
+    geraet:
+      required: true
+      example: kuehlschrank
+      selector:
+        text:
+    hersteller_modell:
+      required: false
+      example: Bosch KGV36VL32
+      selector:
+        text:
+    art:
+      required: false
+      example: Kühl-Gefrier-Kombi, 2 Türen, 300 l
+      selector:
+        text:
+    etikett_kwh:
+      required: false
+      example: 300
+      selector:
+        number:
+          min: 0
+          max: 10000
+          step: 0.01
+          mode: box
+    klasse:
+      required: false
+      example: A++
+      selector:
+        text:
+    baujahr:
+      required: false
+      example: 2008
+      selector:
+        number:
+          min: 0
+          max: 2100
+          step: 1
+          mode: box
+    notiz:
+      required: false
+      selector:
+        text:
+          multiline: true
+    loeschen:
+      required: false
+      default: false
+      selector:
+        boolean:
+
 ergebnis:
 
 verlauf:

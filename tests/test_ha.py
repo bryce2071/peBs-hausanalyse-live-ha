@@ -24,16 +24,24 @@ def _hass_mit_haus() -> tuple[ha_attrappe.FakeHass, object]:
     return hass, D
 
 
-def test_alle_module_laden():
+def _init_modul():
+    """Die __init__.py der Integration (wird in den Tests sonst nicht geladen, das Paket ist nur ein Namensraum)."""
+    if "pebs_hausanalyse._init_test" in sys.modules:
+        return sys.modules["pebs_hausanalyse._init_test"]
     pfad = hausdaten.__file__.replace("tests/hausdaten.py", "custom_components/pebs_hausanalyse/__init__.py")
     spec = importlib.util.spec_from_file_location("pebs_hausanalyse._init_test", pfad)
     modul = importlib.util.module_from_spec(spec)
     modul.__package__ = "pebs_hausanalyse"
     sys.modules[spec.name] = modul
     spec.loader.exec_module(modul)
-    assert modul.PLATFORMS
+    return modul
+
+
+def test_alle_module_laden():
+    assert _init_modul().PLATFORMS
     import pebs_hausanalyse.button  # noqa: F401
     import pebs_hausanalyse.diagnostics  # noqa: F401
+    import pebs_hausanalyse.image  # noqa: F401
     import pebs_hausanalyse.number  # noqa: F401
 
 
@@ -337,3 +345,85 @@ async def test_mess_solltemperatur_aendern(monkeypatch):
     await a.async_messung("weiter")
     assert ("climate", "set_temperature", {"entity_id": "climate.h3", "temperature": 23.0}) in hass.services.aufrufe
     assert messung.ansicht(a._daten(), a.zustand["messung"])["messtemperatur"] == 23.0
+
+
+class _Anfrage:
+    """Wie eine aiohttp-Anfrage: Bild im Rumpf."""
+
+    def __init__(self, hass, daten: bytes) -> None:
+        self.app = {"hass": hass}
+        self.content_length = len(daten)
+        self._daten = daten
+
+    async def read(self) -> bytes:
+        return self._daten
+
+
+async def test_geraetedaten_und_typenschild(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from pebs_hausanalyse import image
+
+    hass, D = _hass_mit_haus()
+
+    async def holen(*_a, **_k):
+        return {"stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
+                "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {}, "fuehler": []}
+
+    monkeypatch.setattr(datenquellen, "alles_holen", holen)
+    eintrag = ha_attrappe.ConfigEntry(options=dict(hausdaten.CFG), entry_id="e3")
+    a = koordinator.Hausanalyse(hass, eintrag)
+    eintrag.runtime_data = a
+    await a.async_start()
+    await a.async_analysieren("Test")
+    assert {k for k, _ in a.geraete_liste()} == {"kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "sensor.nas"}
+
+    # Daten vom Typenschild: Komma als Dezimalzeichen, Leerzeichen weg; der Vergleich nutzt sie sofort
+    erg = await a.async_geraet_angaben("kuehlschrank", {"hersteller_modell": "  Bosch KGV36VL32 ", "etikett_kwh": "300,5",
+                                                        "baujahr": 2008.0, "klasse": "A+"})
+    assert erg["angaben"]["hersteller_modell"] == "Bosch KGV36VL32"
+    assert erg["angaben"]["etikett_kwh"] == 300.5 and erg["angaben"]["baujahr"] == 2008 and erg["angaben"]["klasse"] == "A+"
+    befunde = {b["id"]: b for b in a.ergebnis["befunde"]}
+    assert "geraete.kuehlschrank_etikett" in befunde and "Bosch KGV36VL32" in befunde["geraete.kuehlschrank_etikett"]["text"]
+    # nur die übergebenen Felder ändern sich; leer bzw. 0 löscht
+    erg = await a.async_geraet_angaben("kuehlschrank", {"klasse": "", "etikett_kwh": 0})
+    assert "klasse" not in erg["angaben"] and "etikett_kwh" not in erg["angaben"]
+    assert erg["angaben"]["baujahr"] == 2008 and erg["angaben"]["hersteller_modell"] == "Bosch KGV36VL32"
+    with pytest.raises(ValueError):
+        await a.async_geraet_angaben("fernseher", {"art": "Fernseher"})
+
+    # Foto vom Typenschild: als Datei gespeichert, über die Bild-Entität abrufbar
+    jpeg = b"\xff\xd8\xff\xe0" + b"\0" * 64
+    bild = image.Typenschild(hass, a, "kuehlschrank", "Kühlschrank")
+    assert bild.entity_id == "image.hausanalyse_typenschild_kuehlschrank" and bild._attr_image_last_updated is None
+    assert await bild.async_image() is None
+    erg = await a.async_typenschild_speichern("kuehlschrank", jpeg)
+    assert erg["bytes"] == len(jpeg) and a.zustand["geraete"]["kuehlschrank"]["foto_typ"] == "image/jpeg"
+    bild._typenschild("kuehlschrank")
+    assert bild._attr_image_last_updated is not None and await bild.async_image() == jpeg
+    with pytest.raises(ValueError):
+        await a.async_typenschild_speichern("kuehlschrank", b"GIF89a" + b"\0" * 10)
+    assert image.Typenschild(hass, a, "sensor.nas", "NAS").entity_id == "image.hausanalyse_typenschild_nas"
+    # die Karte bekommt die Daten mit dem Bereich
+    liste = {g["key"]: g for g in a.ergebnis["bereiche"]["geraete"]["extra"]["geraete_daten"]}
+    assert liste["kuehlschrank"]["foto"] and liste["kuehlschrank"]["bild"] == "image.hausanalyse_typenschild_kuehlschrank"
+
+    # Hochladen über die Ansicht der Integration und Eintragen über den Dienst
+    init = _init_modul()
+    hass.config_entries = NS(async_entries=lambda domain: [eintrag])
+    await init.async_setup(hass, {})
+    ansicht = next(v for v in hass.http.ansichten if isinstance(v, init.TypenschildAnsicht))
+    antwort = await ansicht.post(_Anfrage(hass, jpeg), "waschmaschine")
+    assert antwort["status"] == 200 and antwort["json"]["geraet"] == "waschmaschine"
+    assert (await ansicht.post(_Anfrage(hass, b"kein Bild"), "waschmaschine"))["status"] == 400
+    assert (await ansicht.post(_Anfrage(hass, jpeg), "fernseher"))["status"] == 400
+    dienst = hass.services.registriert[("pebs_hausanalyse", "geraet_angaben")]
+    erg = await dienst(NS(data={"geraet": "waschmaschine", "hersteller_modell": "Miele WCA030", "etikett_kwh": 0.49, "loeschen": False}))
+    assert erg["angaben"]["etikett_kwh"] == 0.49 and erg["angaben"]["foto"]
+    with pytest.raises(ha_attrappe.ServiceValidationError):
+        await dienst(NS(data={"geraet": "fernseher", "loeschen": False}))
+
+    # Löschen entfernt Daten und Foto; alles landet im Speicher
+    await a.async_geraet_angaben("kuehlschrank", {}, loeschen=True)
+    assert "kuehlschrank" not in a.zustand["geraete"] and await bild.async_image() is None
+    assert "waschmaschine" in ha_attrappe.Store.gespeichert["pebs_hausanalyse.e3"]["geraete"]

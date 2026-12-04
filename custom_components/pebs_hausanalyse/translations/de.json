@@ -335,6 +335,44 @@
           "description": "Warum es so ist oder was geändert wurde."
         }
       }
+    },
+    "geraet_angaben": {
+      "name": "Gerätedaten eintragen",
+      "description": "Daten vom Typenschild bzw. Energielabel eines Geräts: Hersteller und Modell, Art, Verbrauch laut Etikett, Effizienzklasse, Baujahr, Notiz. Damit vergleicht die Analyse mit dem eigenen Gerät statt mit Durchschnittswerten. Leere Felder werden gelöscht, nicht übergebene bleiben.",
+      "fields": {
+        "geraet": {
+          "name": "Gerät",
+          "description": "kuehlschrank, waschmaschine, trockner, geschirrspueler oder die Energie-Entität eines weiteren Geräts."
+        },
+        "hersteller_modell": {
+          "name": "Hersteller und Modell",
+          "description": "Wie auf dem Typenschild, z. B. Bosch KGV36VL32."
+        },
+        "art": {
+          "name": "Art",
+          "description": "z. B. Kühl-Gefrier-Kombi, 2 Türen, 300 l."
+        },
+        "etikett_kwh": {
+          "name": "Verbrauch laut Energielabel",
+          "description": "Kühlschrank und weitere Geräte: kWh im Jahr. Waschmaschine, Geschirrspüler: kWh je Lauf im Eco-Programm (Label-Wert je 100 Zyklen ÷ 100). Trockner: kWh je Trocknung. 0 = löschen."
+        },
+        "klasse": {
+          "name": "Energieeffizienzklasse",
+          "description": "z. B. A++ (altes Label) oder D (neues Label)."
+        },
+        "baujahr": {
+          "name": "Baujahr",
+          "description": "0 = löschen."
+        },
+        "notiz": {
+          "name": "Notiz",
+          "description": "Freier Text zum Gerät."
+        },
+        "loeschen": {
+          "name": "Alles löschen",
+          "description": "Alle Daten und das Foto dieses Geräts löschen."
+        }
+      }
     }
   }
 }

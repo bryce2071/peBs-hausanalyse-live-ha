@@ -306,6 +306,44 @@
           "description": "Why it is like this or what was changed."
         }
       }
+    },
+    "geraet_angaben": {
+      "name": "Enter appliance data",
+      "description": "Data from the rating plate or energy label of an appliance: make and model, type, consumption according to the label, efficiency class, year, note. The analysis then compares with your own appliance instead of averages.",
+      "fields": {
+        "geraet": {
+          "name": "Appliance",
+          "description": "kuehlschrank, waschmaschine, trockner, geschirrspueler or the energy entity of another appliance."
+        },
+        "hersteller_modell": {
+          "name": "Make and model",
+          "description": "As on the rating plate."
+        },
+        "art": {
+          "name": "Type",
+          "description": "e.g. fridge-freezer, 2 doors, 300 l."
+        },
+        "etikett_kwh": {
+          "name": "Consumption according to the energy label",
+          "description": "Fridge and other appliances: kWh per year. Washer, dishwasher: kWh per cycle (eco). Dryer: kWh per cycle. 0 = clear."
+        },
+        "klasse": {
+          "name": "Energy efficiency class",
+          "description": "e.g. A++ (old label) or D (new label)."
+        },
+        "baujahr": {
+          "name": "Year",
+          "description": "0 = clear."
+        },
+        "notiz": {
+          "name": "Note",
+          "description": "Free text."
+        },
+        "loeschen": {
+          "name": "Delete all",
+          "description": "Delete all data and the photo of this appliance."
+        }
+      }
     }
   }
 }

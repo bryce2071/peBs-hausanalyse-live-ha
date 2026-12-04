@@ -8,7 +8,7 @@ from typing import Any
 DOMAIN = "pebs_hausanalyse"
 NAME = "peBs Hausanalyse Live"
 GERAET = "Hausanalyse Live"
-VERSION = "1.3.2"
+VERSION = "1.4.0"
 REPO = "https://github.com/bryce2071/peBs-hausanalyse-live-ha"
 
 # Karte (wird von der Integration ausgeliefert und auf allen Dashboards geladen)
@@ -35,6 +35,13 @@ DIENST_ERGEBNIS = "ergebnis"
 DIENST_VERLAUF = "verlauf"
 DIENST_ANTWORT = "befund_beantworten"
 ANTWORTEN = ("gewollt", "geaendert", "notiz", "zuruecksetzen")
+DIENST_GERAET = "geraet_angaben"
+# Gerätedaten (Typenschild/Energielabel) je Gerät; Fotos liegen in config/pebs_hausanalyse/
+GERAETE_DATEN_FELDER = ("hersteller_modell", "art", "baujahr", "klasse", "etikett_kwh", "notiz")
+SIGNAL_TYPENSCHILD = f"{DOMAIN}_typenschild"
+TYPENSCHILD_URL = "/api/pebs_hausanalyse/typenschild/{geraet}"
+DATEI_ORDNER = "pebs_hausanalyse"
+TYPENSCHILD_MAX_BYTES = 15 * 1024 * 1024
 MESSUNG_AKTIONEN = ("starten", "weiter", "neu_zuordnen", "rundgang", "beenden", "abbrechen")
 
 

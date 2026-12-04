@@ -9,11 +9,13 @@ geführte Heizkörper-Messung mit den vorhandenen Thermostaten.
 from __future__ import annotations
 
 import hashlib
+from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import frontend
-from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.http import KEY_HASS, HomeAssistantView, StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import (
@@ -32,6 +34,7 @@ from .const import (
     DIENST_ANTWORT,
     DIENST_AUSBLENDEN,
     DIENST_ERGEBNIS,
+    DIENST_GERAET,
     DIENST_MESSUNG,
     DIENST_VERLAUF,
     DOMAIN,
@@ -39,10 +42,12 @@ from .const import (
     KARTE_URL,
     MESSUNG_AKTIONEN,
     STATIC_URL,
+    TYPENSCHILD_MAX_BYTES,
+    TYPENSCHILD_URL,
 )
 from .koordinator import Hausanalyse
 
-PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER]
+PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER, Platform.IMAGE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type HausanalyseConfigEntry = ConfigEntry[Hausanalyse]
@@ -56,6 +61,18 @@ SCHEMA_ANTWORT = vol.Schema(
         vol.Required("befund_id"): cv.string,
         vol.Required("antwort"): vol.In(ANTWORTEN),
         vol.Optional("notiz", default=""): cv.string,
+    }
+)
+SCHEMA_GERAET = vol.Schema(
+    {
+        vol.Required("geraet"): cv.string,
+        vol.Optional("hersteller_modell"): cv.string,
+        vol.Optional("art"): cv.string,
+        vol.Optional("baujahr"): vol.All(vol.Coerce(float), vol.Range(min=0, max=2100)),
+        vol.Optional("klasse"): cv.string,
+        vol.Optional("etikett_kwh"): vol.All(vol.Coerce(float), vol.Range(min=0, max=10000)),
+        vol.Optional("notiz"): cv.string,
+        vol.Optional("loeschen", default=False): cv.boolean,
     }
 )
 SCHEMA_VERLAUF = vol.Schema(
@@ -93,6 +110,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _beantworten(call: ServiceCall) -> ServiceResponse:
         return await _analyse(hass).async_beantworten(call.data["befund_id"], call.data["antwort"], call.data.get("notiz"))
 
+    async def _geraet(call: ServiceCall) -> ServiceResponse:
+        daten = {k: v for k, v in call.data.items() if k not in ("geraet", "loeschen")}
+        try:
+            return await _analyse(hass).async_geraet_angaben(call.data["geraet"], daten, bool(call.data.get("loeschen")))
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
     async def _verlauf(call: ServiceCall) -> ServiceResponse:
         return _analyse(hass).verlauf(call.data.get("tage", 14), call.data.get("bereich"), bool(call.data.get("nur_beendet")))
 
@@ -103,6 +127,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, DIENST_VERLAUF, _verlauf, schema=SCHEMA_VERLAUF, supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, DIENST_ANTWORT, _beantworten, schema=SCHEMA_ANTWORT,
                                  supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, DIENST_GERAET, _geraet, schema=SCHEMA_GERAET, supports_response=SupportsResponse.OPTIONAL)
+    hass.http.register_view(TypenschildAnsicht())
     return True
 
 
@@ -126,6 +152,31 @@ async def async_unload_entry(hass: HomeAssistant, entry: HausanalyseConfigEntry)
 
 async def _optionen_geaendert(hass: HomeAssistant, entry: HausanalyseConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+class TypenschildAnsicht(HomeAssistantView):
+    """Nimmt das Foto vom Typenschild entgegen (POST, Bild im Rumpf) – die Karte verkleinert es vorher."""
+
+    url = TYPENSCHILD_URL
+    name = "api:pebs_hausanalyse:typenschild"
+    requires_auth = True
+
+    async def post(self, request: Any, geraet: str) -> Any:
+        hass: HomeAssistant = request.app[KEY_HASS]
+        try:
+            analyse = _analyse(hass)
+        except ServiceValidationError as err:
+            return self.json_message(str(err), HTTPStatus.SERVICE_UNAVAILABLE)
+        if (request.content_length or 0) > TYPENSCHILD_MAX_BYTES:
+            return self.json_message("Das Foto ist zu groß (höchstens 15 MB).", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        daten = await request.read()
+        if len(daten) > TYPENSCHILD_MAX_BYTES:
+            return self.json_message("Das Foto ist zu groß (höchstens 15 MB).", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        try:
+            ergebnis = await analyse.async_typenschild_speichern(geraet, daten)
+        except ValueError as err:
+            return self.json_message(str(err), HTTPStatus.BAD_REQUEST)
+        return self.json(ergebnis)
 
 
 def _pruefsumme(datei: Path) -> str:

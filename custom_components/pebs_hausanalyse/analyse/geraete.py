@@ -7,8 +7,16 @@ import math
 from typing import Any
 
 from . import vergleich as V
-from .basis import Bereich, Daten, Zeile, aufzaehlung, de, mittel, prozent
-from .energie import GERAETE_NAMEN, bestes_fenster, preis, stunden_des_tages, ueberschuss_je_stunde, ueberschuss_zeiten
+from .basis import Bereich, Daten, Zeile, aufzaehlung, de, mittel, prozent, zahl
+from .energie import (
+    GERAETE_NAMEN,
+    bestes_fenster,
+    geraet_slug,
+    preis,
+    stunden_des_tages,
+    ueberschuss_je_stunde,
+    ueberschuss_zeiten,
+)
 from .kosten import ct, euro, kurz
 
 KEY = "geraete"
@@ -25,6 +33,24 @@ JE_WOCHE = {
     "geschirrspueler": lambda p: V.SPUELGAENGE_JAHR / 52,
 }
 QUELLEN = {"waschmaschine": V.WASCH_QUELLE, "trockner": V.TROCKNER_QUELLE, "geschirrspueler": V.SPUEL_QUELLE}
+# Gerätedaten: Einheit des Verbrauchs laut Energielabel und wie man ihn vom Label abliest
+ETIKETT = {
+    "kuehlschrank": ("kWh/Jahr", "Energieverbrauch in kWh/Jahr vom EU-Energielabel"),
+    "waschmaschine": ("kWh je Lauf", "Eco 40-60: Label-Wert je 100 Zyklen ÷ 100 (altes Label: kWh/Jahr ÷ 220)"),
+    "geschirrspueler": ("kWh je Lauf", "Eco: Label-Wert je 100 Zyklen ÷ 100 (altes Label: kWh/Jahr ÷ 280)"),
+    "trockner": ("kWh je Lauf", "je Trocknung Baumwolle voll (altes Label: kWh/Jahr ÷ 160)"),
+}
+ETIKETT_WEITERE = ("kWh/Jahr", "nur falls auf Energielabel oder Datenblatt angegeben, z. B. bei Gefriertruhe oder Weinkühlschrank")
+LAUF_TEXT = {
+    "waschmaschine": ("Wäsche", "Der Strom geht fast nur ins Aufheizen: 60/90-°C-Wäschen und Kurzprogramme mit hoher Temperatur kosten viel.",
+                      "Normal verschmutzte Wäsche mit 30–40 °C bzw. Eco 40–60 waschen.", "mdi:thermometer-water"),
+    "geschirrspueler": ("Spülgang", "Auto-, Intensiv- und Kurzprogramme heizen stärker auf.",
+                        "Eco-Programm wählen – es dauert länger, braucht aber am wenigsten.", "mdi:dishwasher-alert"),
+    "trockner": ("Trocknung", "Entweder ist es ein Kondens-/Ablufttrockner oder das Flusensieb/der Wärmetauscher ist zugesetzt.",
+                 "Flusensieb und Wärmetauscher reinigen; Wäsche vorher gut schleudern (1.400 U/min).", "mdi:tumble-dryer-alert"),
+}
+GERAETEDATEN_TIPP = ("Genauer wird der Vergleich mit dem eigenen Gerät: in der Karte unter Haushaltsgeräte → „Gerätedaten und "
+                     "Typenschilder“ Hersteller, Modell und den Verbrauch laut Energielabel eintragen oder das Typenschild fotografieren.")
 
 # Sonnenstrom: Ein Lauf gilt als verschiebbar, wenn der Überschuss in einem gleich langen Zeitfenster am selben oder
 # nächsten Tag mindestens 80 % davon gedeckt hätte (Rest kurz aus dem Akku). Mit Sonnenstrom lief er, wenn mindestens die
@@ -189,6 +215,23 @@ def analysieren(D: Daten) -> Bereich:
         return B
     personen = int(D.c("personen", 4) or 4)
     p_bezug = preis(D, "strompreis", 0.35)
+    angaben = D.meta.get("geraete_daten") or {}
+
+    def etikett(art: str) -> tuple[float | None, str]:
+        """Verbrauch laut Energielabel und Hersteller/Modell aus den Gerätedaten."""
+        a = angaben.get(art) or {}
+        wert = zahl(a.get("etikett_kwh"))
+        return (wert if wert and wert > 0 else None), str(a.get("hersteller_modell") or "")
+
+    # Gerätedaten für die Karte (Eingabe und Foto vom Typenschild)
+    liste = [(art, GERAETE_NAMEN[art]) for art in arten] + [(eid, D.name(eid)) for eid in weitere]
+    B.extra["geraete_daten"] = [
+        {"key": key, "name": name, "bild": f"image.hausanalyse_typenschild_{geraet_slug(key)}",
+         "einheit": ETIKETT.get(key, ETIKETT_WEITERE)[0], "einheit_hilfe": ETIKETT.get(key, ETIKETT_WEITERE)[1],
+         **{f: (angaben.get(key) or {}).get(f) for f in ("hersteller_modell", "art", "baujahr", "klasse", "etikett_kwh", "notiz",
+                                                       "foto", "geaendert")}}
+        for key, name in liste
+    ]
     heute_s = D.tagesbeginn(D.heute)
     s7 = D.jetzt - dt.timedelta(days=7)
     s35 = D.tagesbeginn(D.heute - dt.timedelta(days=35))
@@ -203,9 +246,11 @@ def analysieren(D: Daten) -> Bereich:
         anzahl = len(laeufe_7)
         kwh_je = mittel(lauf["kwh"] for lauf in laeufe_7 + laeufe_28[-10:])
         ref_woche = JE_WOCHE[art](personen)
+        e_kwh, modell = etikett(art)
         B.kennzahl(art, f"{name}: Läufe 7 Tage", anzahl, "", 0, symbol={
             "waschmaschine": "mdi:washing-machine", "trockner": "mdi:tumble-dryer", "geschirrspueler": "mdi:dishwasher"}[art],
-            vergleich=f"Ø {de(kwh_je, 2)} kWh ≈ {euro((kwh_je or 0) * p_bezug)} je Lauf · ähnliche Haushalte ≈ {de(ref_woche, 1)}/Woche")
+            vergleich=f"Ø {de(kwh_je, 2)} kWh ≈ {euro((kwh_je or 0) * p_bezug)} je Lauf"
+            + (f" · laut Etikett {de(e_kwh, 2)} kWh" if e_kwh else f" · ähnliche Haushalte ≈ {de(ref_woche, 1)}/Woche"))
         je_lauf = (kwh_je or 0.0) * p_bezug
         laeufe_jahr = (anzahl if anzahl else ref_woche) / 7 * 365
         B.kpi[f"{art}_woche"] = float(anzahl)
@@ -224,7 +269,19 @@ def analysieren(D: Daten) -> Bereich:
                 quelle=QUELLEN[art],
                 symbol="mdi:counter",
             )
-        if kwh_je is not None and len(laeufe_7 + laeufe_28) >= 3:
+        if kwh_je is not None and len(laeufe_7 + laeufe_28) >= 3 and e_kwh:
+            # mit Gerätedaten: gegen den Verbrauch laut Energielabel (Eco-Programm) des eigenen Geräts
+            wort, warum, tipp, symbol = LAUF_TEXT[art]
+            if kwh_je > e_kwh * 1.5 and kwh_je - e_kwh >= 0.2:
+                B.neu(
+                    f"{art}_energie", "hinweis", f"{name}: mehr Strom je {wort} als laut Etikett",
+                    f"Im Mittel {de(kwh_je, 2)} kWh je {wort} – laut Energielabel ({modell or 'eigenes Gerät'}) im Eco-Programm "
+                    f"{de(e_kwh, 2)} kWh, also {de(kwh_je / e_kwh, 1)}-mal so viel.",
+                    kosten=_mehr_je_lauf(kwh_je, e_kwh, laeufe_jahr, p_bezug, wort).replace("sparsam", "laut Etikett"),
+                    kosten_kurz=kurz((kwh_je - e_kwh) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
+                    warum=warum, tipp=tipp, quelle=f"EU-Energielabel {modell}: {de(e_kwh, 2)} kWh je {wort} (Eco)".replace("  ", " "),
+                    symbol=symbol)
+        elif kwh_je is not None and len(laeufe_7 + laeufe_28) >= 3:
             if art == "waschmaschine" and kwh_je > V.KWH_JE_WAESCHE[1]:
                 B.neu(
                     "waschmaschine_energie", "hinweis", "Waschmaschine: viel Strom je Wäsche",
@@ -232,7 +289,7 @@ def analysieren(D: Daten) -> Bereich:
                     kosten=_mehr_je_lauf(kwh_je, V.KWH_JE_WAESCHE[0], laeufe_jahr, p_bezug, "Wäsche"),
                     kosten_kurz=kurz((kwh_je - V.KWH_JE_WAESCHE[0]) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
                     warum="Der Strom geht fast nur ins Aufheizen: 60/90-°C-Wäschen und Kurzprogramme mit hoher Temperatur kosten viel.",
-                    tipp="Normal verschmutzte Wäsche mit 30–40 °C bzw. Eco 40–60 waschen.",
+                    tipp="Normal verschmutzte Wäsche mit 30–40 °C bzw. Eco 40–60 waschen. " + GERAETEDATEN_TIPP,
                     quelle=V.WASCH_QUELLE, symbol="mdi:thermometer-water")
             if art == "geschirrspueler" and kwh_je > V.KWH_JE_SPUELGANG[1]:
                 B.neu(
@@ -241,7 +298,7 @@ def analysieren(D: Daten) -> Bereich:
                     kosten=_mehr_je_lauf(kwh_je, 0.8, laeufe_jahr, p_bezug, "Spülgang"),
                     kosten_kurz=kurz((kwh_je - 0.8) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
                     warum="Auto-, Intensiv- und Kurzprogramme heizen stärker auf.",
-                    tipp="Eco-Programm wählen – es dauert länger, braucht aber am wenigsten.",
+                    tipp="Eco-Programm wählen – es dauert länger, braucht aber am wenigsten. " + GERAETEDATEN_TIPP,
                     quelle=V.SPUEL_QUELLE, symbol="mdi:dishwasher-alert")
             if art == "trockner" and kwh_je > V.KWH_JE_TROCKNUNG_WP[1] * 1.3:
                 B.neu(
@@ -251,7 +308,7 @@ def analysieren(D: Daten) -> Bereich:
                     kosten=_mehr_je_lauf(kwh_je, sum(V.KWH_JE_TROCKNUNG_WP) / 2, laeufe_jahr, p_bezug, "Trocknung"),
                     kosten_kurz=kurz((kwh_je - sum(V.KWH_JE_TROCKNUNG_WP) / 2) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
                     warum="Entweder ist es ein Kondens-/Ablufttrockner oder das Flusensieb/der Wärmetauscher ist zugesetzt.",
-                    tipp="Flusensieb und Wärmetauscher reinigen; Wäsche vorher gut schleudern (1.400 U/min).",
+                    tipp="Flusensieb und Wärmetauscher reinigen; Wäsche vorher gut schleudern (1.400 U/min). " + GERAETEDATEN_TIPP,
                     quelle=V.TROCKNER_QUELLE, symbol="mdi:tumble-dryer-alert")
 
     # --- Sonnenstrom: nur ein Hinweis, wenn wirklich genug übrig war
@@ -266,10 +323,51 @@ def analysieren(D: Daten) -> Bereich:
         basis = mittel(tage_basis)
         if tag7 is not None:
             jahr = tag7 * 365
+            e_kwh, modell = etikett("kuehlschrank")
+            geraet = modell or "eigenes Gerät"
             B.kennzahl("kuehlschrank", "Kühlschrank je Tag", tag7, "kWh", 2, symbol="mdi:fridge-outline",
-                       vergleich=f"≈ {de(jahr, 0)} kWh ≈ {euro(jahr * p_bezug)} im Jahr · effiziente Kühl-Gefrier-Kombi ≈ {de(V.KUEHL_EFFIZIENT, 0)} kWh")
+                       vergleich=f"≈ {de(jahr, 0)} kWh ≈ {euro(jahr * p_bezug)} im Jahr · "
+                       + (f"laut Etikett {de(e_kwh, 0)} kWh" if e_kwh else f"effiziente Kühl-Gefrier-Kombi ≈ {de(V.KUEHL_EFFIZIENT, 0)} kWh"))
             B.kpi["kuehlschrank_tag"] = tag7
-            if jahr > V.KUEHL_ALT:
+            if e_kwh and jahr > e_kwh * 1.3 and jahr - e_kwh >= 50:
+                # mit Gerätedaten: deutlich mehr als laut Energielabel → eher ein Problem als ein altes Gerät
+                faktor = jahr / e_kwh
+                B.neu(
+                    "kuehlschrank_etikett", "warnung" if faktor >= 2 else "hinweis", "Kühlschrank braucht mehr als laut Etikett",
+                    f"Hochgerechnet {de(jahr, 0)} kWh im Jahr – laut Energielabel ({geraet}) {de(e_kwh, 0)} kWh, also "
+                    f"{de(faktor, 1)}-mal so viel.",
+                    kosten=f"≈ {euro((jahr - e_kwh) * p_bezug)} im Jahr mehr als laut Etikett; insgesamt ≈ {euro(jahr * p_bezug)} "
+                    f"({ct(p_bezug)}).",
+                    kosten_kurz=kurz((jahr - e_kwh) * p_bezug, "Jahr", vorzeichen=True),
+                    warum="Etwas mehr als auf dem Etikett ist normal – gemessen wird es bei festen Bedingungen ohne Türöffnen. "
+                    f"{de(faktor, 1)}-mal so viel deutet aber auf ein Problem: undichte Türdichtung, vereistes Gefrierfach, zu kalt "
+                    "eingestellt, verstaubter Wärmetauscher hinten, verdeckte Lüftungsgitter, sehr warmer Aufstellort – oder ein "
+                    "Defekt, bei dem der Kompressor fast durchläuft. Auch ein zweites Gerät an derselben Messsteckdose kommt infrage.",
+                    tipp="Türdichtung prüfen (Blatt Papier einklemmen – lässt es sich leicht herausziehen, ist sie undicht), abtauen, "
+                    "7 °C bzw. −18 °C einstellen, Rückseite absaugen. Bleibt es so: Kundendienst – oder ein Neugerät, das sich bei "
+                    "diesem Verbrauch schnell rechnet.",
+                    quelle=f"EU-Energielabel {geraet}: {de(e_kwh, 0)} kWh/Jahr",
+                    werte={"kwh_jahr": jahr, "etikett_kwh": e_kwh},
+                    symbol="mdi:fridge-alert-outline",
+                )
+            elif e_kwh and jahr > V.KUEHL_ALT:
+                # mit Gerätedaten: arbeitet wie angegeben, ist aber ein Stromfresser
+                ersparnis = (jahr - V.KUEHL_EFFIZIENT) * p_bezug
+                B.neu(
+                    "kuehlschrank_hoch", "hinweis", "Kühlschrank braucht viel Strom – so viel wie laut Etikett",
+                    f"Hochgerechnet {de(jahr, 0)} kWh im Jahr, laut Energielabel ({geraet}) {de(e_kwh, 0)} kWh: Das Gerät arbeitet "
+                    f"wie angegeben, ist aber nicht sparsam. Eine effiziente Kühl-Gefrier-Kombination braucht rund "
+                    f"{de(V.KUEHL_EFFIZIENT, 0)} kWh.",
+                    kosten=f"≈ {euro(jahr * p_bezug)} im Jahr – ein effizientes Gerät ≈ {euro(V.KUEHL_EFFIZIENT * p_bezug)}, also "
+                    f"≈ {euro(ersparnis)} mehr ({ct(p_bezug)}).",
+                    kosten_kurz=kurz(ersparnis, "Jahr", vorzeichen=True),
+                    warum="Ältere Geräte brauchen auch einwandfrei laufend ein Vielfaches heutiger Geräte.",
+                    tipp="Ein effizientes Neugerät (neues Label Klasse A–C) rechnet sich bei dieser Ersparnis oft nach wenigen Jahren.",
+                    quelle=f"EU-Energielabel {geraet}: {de(e_kwh, 0)} kWh/Jahr; {V.KUEHL_QUELLE}",
+                    werte={"kwh_jahr": jahr, "etikett_kwh": e_kwh},
+                    symbol="mdi:fridge-alert-outline",
+                )
+            elif not e_kwh and jahr > V.KUEHL_ALT:
                 ersparnis = (jahr - V.KUEHL_EFFIZIENT) * p_bezug
                 B.neu(
                     "kuehlschrank_hoch", "hinweis", "Kühlschrank braucht sehr viel Strom",
@@ -282,7 +380,7 @@ def analysieren(D: Daten) -> Bereich:
                     "herausziehen, ist sie undicht), vereistes Gefrierfach, zu kalt eingestellt (7 °C bzw. −18 °C reichen), verdeckte "
                     "Lüftungsgitter, warmer Aufstellort – oder an der Messsteckdose hängt noch ein zweites Gerät.",
                     tipp="Erst Dichtung, Einstellung und Eis prüfen; ist das Gerät alt, rechnet sich ein effizientes Neugerät oft "
-                    "nach wenigen Jahren.",
+                    "nach wenigen Jahren. " + GERAETEDATEN_TIPP,
                     quelle=V.KUEHL_QUELLE,
                     werte={"kwh_jahr": jahr},
                     symbol="mdi:fridge-alert-outline",
@@ -328,8 +426,26 @@ def analysieren(D: Daten) -> Bereich:
         vorher = mittel(w for _, w in D.tagesreihe(eid, 28, bis=D.heute - dt.timedelta(days=8)))
         if jetzt7 is None:
             continue
+        e_kwh, modell = etikett(eid)
+        jahr = jetzt7 * 365
         B.kennzahl(f"weitere_{eid}", D.name(eid), jetzt7, "kWh/Tag", 2, symbol="mdi:power-socket-de",
-                   vergleich=f"≈ {euro(jetzt7 * 365 * p_bezug)} im Jahr" + (f" · vorher {de(vorher, 2)} kWh/Tag" if vorher is not None else ""))
+                   vergleich=f"≈ {euro(jahr * p_bezug)} im Jahr" + (f" · vorher {de(vorher, 2)} kWh/Tag" if vorher is not None else "")
+                   + (f" · laut Etikett {de(e_kwh, 0)} kWh/Jahr" if e_kwh else ""))
+        if e_kwh and jahr > e_kwh * 1.3 and jahr - e_kwh >= 50:
+            B.neu(
+                f"etikett_{eid}", "hinweis", f"{D.name(eid)} braucht mehr als laut Etikett",
+                f"Hochgerechnet {de(jahr, 0)} kWh im Jahr – laut Energielabel ({modell or 'eigenes Gerät'}) {de(e_kwh, 0)} kWh, "
+                f"also {de(jahr / e_kwh, 1)}-mal so viel.",
+                kosten=f"≈ {euro((jahr - e_kwh) * p_bezug)} im Jahr mehr als laut Etikett; insgesamt ≈ {euro(jahr * p_bezug)} "
+                f"({ct(p_bezug)}).",
+                kosten_kurz=kurz((jahr - e_kwh) * p_bezug, "Jahr", vorzeichen=True),
+                warum="Etwas mehr als auf dem Etikett ist normal (gemessen unter festen Bedingungen). Deutlich mehr heißt: anders "
+                "eingestellt, ungünstiger Aufstellort, ein Defekt – oder an der Messsteckdose hängt noch etwas anderes.",
+                tipp="Einstellung und Aufstellort prüfen und schauen, was sonst noch an der Messsteckdose hängt.",
+                quelle=f"Energielabel {modell}: {de(e_kwh, 0)} kWh/Jahr".replace("  ", " "),
+                werte={"kwh_jahr": jahr, "etikett_kwh": e_kwh},
+                symbol="mdi:flash-alert",
+            )
         if vorher is not None and jetzt7 > vorher * 1.3 and jetzt7 - vorher >= 0.3:
             B.neu(
                 f"mehr_{eid}", "hinweis", f"{D.name(eid)} braucht mehr als sonst",

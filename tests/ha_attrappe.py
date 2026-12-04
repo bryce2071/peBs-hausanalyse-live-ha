@@ -7,7 +7,9 @@ Datenaufbereitung durchspielen. Ob die echte Home-Assistant-API genau so aussieh
 from __future__ import annotations
 
 import datetime as dt
+import os
 import sys
+import tempfile
 import types
 from collections.abc import Callable
 from enum import Enum, StrEnum
@@ -15,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 ZEITZONE = ZoneInfo("Europe/Berlin")
+KONFIG_ORDNER = tempfile.mkdtemp(prefix="ha_config_")
 
 
 class Uhr:
@@ -195,6 +198,9 @@ class FakeHass:
         self.config_entries = types.SimpleNamespace(async_entries=lambda domain: [])
         self.bus = Bus()
         self.aufgaben: list[Any] = []
+        self.config = types.SimpleNamespace(path=lambda *teile: os.path.join(KONFIG_ORDNER, *teile))
+        self.http = types.SimpleNamespace(ansichten=[])
+        self.http.register_view = self.http.ansichten.append
 
     async def async_add_executor_job(self, funktion: Callable[..., Any], *args: Any) -> Any:
         return funktion(*args)
@@ -340,6 +346,38 @@ class Platform(StrEnum):
     SENSOR = "sensor"
     BUTTON = "button"
     NUMBER = "number"
+    IMAGE = "image"
+
+
+class ImageEntity:
+    hass: Any = None
+    entity_id: str = ""
+    _attr_image_last_updated: dt.datetime | None = None
+    _attr_content_type: str = "image/jpeg"
+
+    def __init__(self, hass: Any, verify_ssl: bool = False) -> None:
+        self.hass = hass
+
+    async def async_added_to_hass(self) -> None:
+        pass
+
+    def async_on_remove(self, f: Any) -> None:
+        pass
+
+    def async_write_ha_state(self) -> None:
+        pass
+
+
+class HomeAssistantView:
+    url = ""
+    name = ""
+    requires_auth = True
+
+    def json(self, daten: Any, status_code: int = 200) -> dict[str, Any]:
+        return {"status": int(status_code), "json": daten}
+
+    def json_message(self, nachricht: str, status_code: int = 200) -> dict[str, Any]:
+        return {"status": int(status_code), "message": nachricht}
 
 
 class UnitOfTemperature(StrEnum):
@@ -372,7 +410,7 @@ def installieren() -> None:
     _modul("homeassistant.helpers.floor_registry", async_get=lambda hass: types.SimpleNamespace(async_get_floor=lambda _id: None))
     _modul("homeassistant.helpers.config_validation", config_entry_only_config_schema=lambda d: None, string=str, boolean=bool)
     _modul("homeassistant.helpers.typing", ConfigType=dict)
-    _modul("homeassistant.helpers.dispatcher", async_dispatcher_send=lambda hass, signal: None,
+    _modul("homeassistant.helpers.dispatcher", async_dispatcher_send=lambda hass, signal, *daten: None,
            async_dispatcher_connect=lambda hass, signal, f: (lambda: None))
     _modul("homeassistant.helpers.event", async_call_later=lambda *a, **k: (lambda: None),
            async_track_time_change=lambda *a, **k: (lambda: None), async_track_time_interval=lambda *a, **k: (lambda: None),
@@ -387,5 +425,6 @@ def installieren() -> None:
     _modul("homeassistant.components.button", ButtonEntity=ButtonEntity)
     _modul("homeassistant.components.number", NumberEntity=NumberEntity, NumberMode=NumberMode)
     _modul("homeassistant.components.frontend", add_extra_js_url=lambda hass, url: None, remove_extra_js_url=lambda hass, url: None)
-    _modul("homeassistant.components.http", StaticPathConfig=lambda *a: a)
+    _modul("homeassistant.components.http", StaticPathConfig=lambda *a: a, HomeAssistantView=HomeAssistantView, KEY_HASS="hass")
+    _modul("homeassistant.components.image", ImageEntity=ImageEntity)
     _modul("homeassistant.components.energy.data", async_get_manager=None)

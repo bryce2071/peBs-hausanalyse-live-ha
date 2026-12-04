@@ -20,7 +20,7 @@ households, findings with reasons and tips, and a guided radiator measurement us
 | Strom & Verbrauch | Verbrauch heute/gestern gegen üblich, **Treiber des Mehrverbrauchs** (Wärmepumpe wegen Kälte, Auto geladen, Geräte …), Haushaltsstrom gegen Stromspiegel (aus Tagen ohne Autoladen), Grundlast nachts und ob sie steigt, Bilanz-Prüfung, **Netzzähler gegen Wallbox** (sieht der Hauszähler die ganze Ladeleistung?) |
 | PV & Akku | Ist gegen Prognose, Wechselrichter untereinander, Fehlermeldungen, Eigenverbrauch, Autarkie, Akku-Zyklen, Akku-Wirkungsgrad, Akku nachts leer, Tipp an Sonnentagen (nur, wenn an ähnlich sonnigen Tagen zuletzt wirklich Strom übrig war) |
 | Wallbox & E-Auto | geladene Energie, Verbrauch je 100 km (winterbereinigt), Netzstrom fürs Auto obwohl PV übrig war, Ladegrenze 100 %, Akku-Gesundheit |
-| Haushaltsgeräte | Läufe von Waschmaschine, Trockner, Spülmaschine je Woche und kWh je Lauf gegen ähnliche Haushalte, Läufe ohne Sonnenstrom (nur, wenn der Überschuss sie gedeckt hätte), **Kühlschrank** (gegen effiziente Geräte, plötzlich mehr, Dauerlauf), weitere Geräte mit plötzlichem Mehrverbrauch |
+| Haushaltsgeräte | Läufe von Waschmaschine, Trockner, Spülmaschine je Woche und kWh je Lauf gegen ähnliche Haushalte – oder, mit **Gerätedaten**, gegen den Verbrauch laut Energielabel des eigenen Geräts, Läufe ohne Sonnenstrom (nur, wenn der Überschuss sie gedeckt hätte), **Kühlschrank** (gegen effiziente Geräte bzw. das eigene Etikett, plötzlich mehr, Dauerlauf), weitere Geräte mit plötzlichem Mehrverbrauch |
 | Licht | Lampen, die sehr lange oder nachts brennen, mehr Licht als sonst, Licht bei Abwesenheit oder kräftiger Sonne – jeweils mit Kosten aus der Leistung jeder Lampe (gemessen z. B. per Powercalc, eingetragen oder geschätzt) |
 | Fenster | lange offen bei Kälte, gestern lange gekippt, Kontakte nicht erreichbar |
 | Messwerte | nicht verfügbare Sensoren, unbekannte Anwesenheit, Zähler mit Sprüngen |
@@ -37,6 +37,14 @@ die Heizkurve), bekommt dazu passende Empfehlungen.
 
 **Verlauf:** Alle Befunde werden mit allen Texten, Kosten und Antworten gespeichert (seit wann, bis wann) – auch die, die
 gerade nicht mehr angezeigt werden. In der Karte im Bereich „Verlauf“, nach Tagen sortiert.
+
+**Gerätedaten und Typenschilder:** In der Karte unter *Haushaltsgeräte → Gerätedaten und Typenschilder* lassen sich je
+Gerät Hersteller und Modell, Art, Verbrauch laut Energielabel, Effizienzklasse, Baujahr und eine Notiz eintragen und das
+Typenschild fotografieren (oder ein vorhandenes Foto wählen). Mit dem Etikett-Wert vergleicht die Analyse das eigene
+Gerät mit sich selbst: Braucht der Kühlschrank deutlich mehr als laut Etikett, deutet das auf ein Problem (Dichtung,
+Eis, Einstellung, Defekt); braucht er so viel wie angegeben, ist er schlicht ein Stromfresser – beides mit Kosten. Die
+Fotos liegen in `config/pebs_hausanalyse/` und sind als `image.hausanalyse_typenschild_<gerät>` abrufbar (z. B. für einen
+Assistenten, der Modell und Verbrauch abliest); eintragen geht auch per Dienst `pebs_hausanalyse.geraet_angaben`.
 
 ## Vergleichswerte
 
@@ -83,10 +91,12 @@ gerade nicht mehr angezeigt werden. In der Karte im Bereich „Verlauf“, nach 
 | `sensor.hausanalyse_heizkoerper_messung` | Phase der Messung, Anleitung, Fortschritt, Ergebnisse |
 | `button.hausanalyse_*` | Jetzt analysieren, Messung starten / weiter / abbrechen |
 | `number.hausanalyse_messtemperatur` | Mess-Solltemperatur (Standard 24 °C): darauf stehen die Funk-Thermostate der gemessenen Heizkörper, damit die Ventile offen sind |
+| `image.hausanalyse_typenschild_<gerät>` | Foto vom Typenschild je Gerät (Zustand: Zeitpunkt des Fotos) |
 
 Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, weiter, neu_zuordnen, rundgang, beenden, abbrechen),
 `pebs_hausanalyse.befund_ausblenden` (z. B. 7 Tage), `pebs_hausanalyse.befund_beantworten` (gewollt, geaendert, notiz,
 zuruecksetzen – mit Grund), `pebs_hausanalyse.verlauf` (gespeicherte Befunde der letzten Tage als Antwort),
+`pebs_hausanalyse.geraet_angaben` (Hersteller/Modell, Verbrauch laut Etikett … je Gerät; leer bzw. 0 löscht ein Feld),
 `pebs_hausanalyse.ergebnis` (liefert alles als Antwort).
 
 ## So arbeitet die Integration
@@ -125,7 +135,8 @@ nicht abtaut; die erste Stunde jedes Abschnitts zählt nicht.
 
 ## Datenschutz
 
-Alles läuft lokal in Home Assistant. Die Integration ruft keine Internetdienste auf.
+Alles läuft lokal in Home Assistant. Die Integration ruft keine Internetdienste auf. Fotos von Typenschildern bleiben in
+`config/pebs_hausanalyse/` und sind nur angemeldet bzw. mit dem Zugriffstoken der Bild-Entität abrufbar.
 
 ## Lizenz
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -18,6 +19,11 @@ GERAETE_NAMEN = {
     "trockner": "Trockner",
     "geschirrspueler": "Geschirrspüler",
 }
+
+
+def geraet_slug(key: str) -> str:
+    """Kurzname eines Geräts für Dateien und Entitäten: „kuehlschrank“, „sensor.s6_nas_energie“ → „s6_nas_energie“."""
+    return re.sub(r"[^a-z0-9_]+", "_", key.split(".", 1)[-1].lower()).strip("_") or "geraet"
 
 
 def pv_ids(D: Daten) -> list[str]:

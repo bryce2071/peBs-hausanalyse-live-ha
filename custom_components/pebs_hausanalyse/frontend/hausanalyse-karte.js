@@ -17,7 +17,7 @@
  */
 
 (() => {
-  const VERSION = "1.3.2";
+  const VERSION = "1.4.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -74,6 +74,27 @@
   const tagKurz = (d) => d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
   const uhr = (d) => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   const VERLAUF_TAGE = [14, 30, 90, 400];
+  const zahlText = (x) => Number(x).toLocaleString("de-DE", { maximumFractionDigits: 2 });
+
+  /** Foto fürs Hochladen verkleinern (längste Seite 2400 px, JPEG) – die Schrift auf dem Typenschild bleibt lesbar. */
+  const verkleinern = async (datei, max = 2400) => {
+    try {
+      let bild;
+      try {
+        bild = await createImageBitmap(datei, { imageOrientation: "from-image" });
+      } catch (err) {
+        bild = await createImageBitmap(datei);
+      }
+      const f = Math.min(1, max / Math.max(bild.width, bild.height));
+      const leinwand = document.createElement("canvas");
+      leinwand.width = Math.round(bild.width * f);
+      leinwand.height = Math.round(bild.height * f);
+      leinwand.getContext("2d").drawImage(bild, 0, 0, leinwand.width, leinwand.height);
+      return await new Promise((fertig) => leinwand.toBlob((b) => fertig(b || datei), "image/jpeg", 0.88));
+    } catch (err) {
+      return datei;
+    }
+  };
 
   /** Verlauf nach dem Tag des Beginns gruppieren, neueste zuerst: „Heute“, „Gestern“, „Mi., 02.12.“ … */
   const verlaufGruppen = (eintraege, jetzt = new Date(), nurBeendet = false) => {
@@ -218,6 +239,19 @@
     .knoepfe.klein { margin: 6px 0 4px; gap: 6px; }
     .knoepfe.klein button { padding: 3px 10px; font-size: 0.85em; }
     .knoepfe.klein button ha-icon { --mdc-icon-size: 16px; }
+    .knoepfe label.knopf { display: flex; align-items: center; gap: 4px; border: 1px solid var(--primary-color); border-radius: 18px;
+      padding: 3px 10px; color: var(--primary-color); cursor: pointer; font-size: 0.85em; }
+    .knoepfe label.knopf ha-icon { --mdc-icon-size: 16px; }
+    details.geraet { margin: 4px 0; border-top: 1px solid var(--divider-color); }
+    details.geraet > summary { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; list-style: none; padding: 6px 0; }
+    details.geraet > summary .t { flex: 1; font-weight: 500; }
+    details.geraet > summary .euro { font-size: 0.8em; color: var(--secondary-text-color); text-align: right; }
+    .geraet .koerper { padding: 0 0 8px; font-size: 0.92em; }
+    .feld { display: block; margin: 6px 0; }
+    .feld span { display: block; font-size: 0.8em; color: var(--secondary-text-color); margin-bottom: 2px; }
+    .feld input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border-radius: 8px;
+      border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); color: var(--primary-text-color); }
+    img.typenschild { display: block; max-width: 100%; max-height: 280px; border-radius: 8px; margin: 4px 0 8px; }
     .befund .quelle { color: var(--secondary-text-color); font-size: 0.8em; }
     .befund .aus { color: var(--secondary-text-color); font-size: 0.8em; cursor: pointer; text-decoration: underline; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88em; margin: 4px 0 8px; }
@@ -254,12 +288,13 @@
       this._nurBeendet = false;
       this._entwuerfe = new Map();
       this._spaeter = false;
+      this._geraetMeldung = null;
     }
 
-    /** Wird gerade in ein Notizfeld getippt? Dann nicht neu zeichnen (sonst ginge der Text verloren). */
+    /** Wird gerade in ein Eingabefeld getippt? Dann nicht neu zeichnen (sonst ginge der Text verloren). */
     _tippt() {
       const aktiv = this.shadowRoot && this.shadowRoot.activeElement;
-      return !!aktiv && aktiv.tagName === "TEXTAREA";
+      return !!aktiv && (aktiv.tagName === "TEXTAREA" || (aktiv.tagName === "INPUT" && aktiv.type !== "file"));
     }
 
     static getStubConfig() {
@@ -331,9 +366,11 @@
     async _dienst(name, daten) {
       try {
         await this._hass.callService(DOMAIN, name, daten || {});
+        return true;
       } catch (err) {
         // eslint-disable-next-line no-alert
         alert(`Fehler: ${err && err.message ? err.message : err}`);
+        return false;
       }
     }
 
@@ -395,10 +432,87 @@
         if (b.key === "heizung" && attr.extra && Array.isArray(attr.extra.raeume) && attr.extra.raeume.length) {
           html += this._raeumeHtml(attr.extra.raeume);
         }
+        if (b.key === "geraete" && attr.extra && Array.isArray(attr.extra.geraete_daten) && attr.extra.geraete_daten.length) {
+          html += this._geraeteHtml(attr.extra.geraete_daten);
+        }
         if (!befunde.length) html += `<div class="leer">Keine Befunde – alles im grünen Bereich.</div>`;
         for (const f of befunde) html += this._befundHtml(f);
       }
       return `${html}</div></details>`;
+    }
+
+    /** Gerätedaten je Gerät: Hersteller/Modell, Verbrauch laut Energielabel …, Foto vom Typenschild. */
+    _geraeteHtml(liste) {
+      const eingetragen = liste.filter((g) => g.hersteller_modell || g.etikett_kwh || g.foto).length;
+      let html = `<details class="hilfe geraete" data-k="geraete_daten"${this._istOffen("geraete_daten", false) ? " open" : ""}>`
+        + `<summary>Gerätedaten und Typenschilder (${eingetragen} von ${liste.length} eingetragen)</summary>`;
+      for (const g of liste) {
+        const k = `g|${g.key}`;
+        const wert = (feld) => (this._entwuerfe.has(`${k}|${feld}`) ? this._entwuerfe.get(`${k}|${feld}`)
+          : g[feld] === null || g[feld] === undefined ? "" : String(g[feld]).replace(".", feld === "etikett_kwh" ? "," : "."));
+        const bild = g.bild ? this._zustand(g.bild) : null;
+        const bildUrl = g.foto && bild && bild.attributes && bild.attributes.entity_picture
+          ? `${bild.attributes.entity_picture}${bild.attributes.entity_picture.includes("?") ? "&" : "?"}v=${encodeURIComponent(g.foto)}` : "";
+        const kurzText = [g.hersteller_modell, g.etikett_kwh ? `Etikett ${zahlText(g.etikett_kwh)} ${g.einheit}` : "",
+          g.foto ? "Foto ✓" : ""].filter(Boolean).join(" · ");
+        const feld = (name, titel, platzhalter = "", zahl = false) =>
+          `<label class="feld"><span>${esc(titel)}</span><input type="text" data-feld="${name}" data-k="${esc(k)}"`
+          + `${zahl ? ' inputmode="decimal"' : ""} placeholder="${esc(platzhalter)}" value="${esc(wert(name))}"></label>`;
+        html += `<details class="geraet" data-k="${esc(k)}"${this._istOffen(k, false) ? " open" : ""}><summary>`
+          + `<span class="t">${esc(g.name)}</span><span class="euro">${esc(kurzText || "noch nichts eingetragen")}</span></summary>`
+          + `<div class="koerper">`
+          + (bildUrl ? `<a href="${esc(bildUrl)}" target="_blank" rel="noopener"><img class="typenschild" src="${esc(bildUrl)}" `
+            + `alt="Typenschild ${esc(g.name)}"></a>` : "")
+          + feld("hersteller_modell", "Hersteller und Modell", "wie auf dem Typenschild, z. B. Bosch KGV36VL32")
+          + feld("art", "Art", g.key === "kuehlschrank" ? "z. B. Kühl-Gefrier-Kombi, 2 Türen, 300 l" : "")
+          + (g.einheit ? feld("etikett_kwh", `Verbrauch laut Energielabel (${g.einheit})`, g.einheit_hilfe || "", true) : "")
+          + feld("klasse", "Energieeffizienzklasse", "z. B. A++ (altes Label) oder D (neues Label)")
+          + feld("baujahr", "Baujahr", "z. B. 2008", true)
+          + feld("notiz", "Notiz")
+          + `<div class="knoepfe klein">`
+          + `<button data-aktion="geraet_speichern" data-geraet="${esc(g.key)}"><ha-icon icon="mdi:content-save-outline"></ha-icon>Speichern</button>`
+          + `<label class="knopf"><input type="file" accept="image/*" capture="environment" data-typenschild="${esc(g.key)}" hidden>`
+          + `<ha-icon icon="mdi:camera-outline"></ha-icon>${g.foto ? "Neu fotografieren" : "Typenschild fotografieren"}</label>`
+          + `<label class="knopf"><input type="file" accept="image/*" data-typenschild="${esc(g.key)}" hidden>`
+          + `<ha-icon icon="mdi:image-outline"></ha-icon>Foto auswählen</label>`
+          + `</div>`
+          + (this._geraetMeldung && this._geraetMeldung.key === g.key ? `<div class="meldung">${esc(this._geraetMeldung.text)}</div>` : "")
+          + `</div></details>`;
+      }
+      html += `<p class="meldung">Das Typenschild sitzt beim Kühlschrank meist innen an der Seitenwand (oft hinter dem Gemüsefach), `
+        + `bei Waschmaschine und Trockner in der Tür bzw. hinter der Klappe unten, beim Geschirrspüler am Türrand. Mit Hersteller und `
+        + `Modell lässt sich der Verbrauch laut Energielabel in der EU-Datenbank EPREL nachschlagen.</p>`;
+      return `${html}</details>`;
+    }
+
+    /** Meldung beim Gerät anzeigen; Erfolgsmeldungen verschwinden nach einer Weile wieder. */
+    _meldung(key, text, dauer = 0) {
+      this._geraetMeldung = { key, text };
+      clearTimeout(this._meldungUhr);
+      if (dauer) {
+        this._meldungUhr = setTimeout(() => {
+          this._geraetMeldung = null;
+          if (this._tippt()) this._spaeter = true;
+          else this._zeichnen();
+        }, dauer);
+      }
+      if (this._tippt()) this._spaeter = true;
+      else this._zeichnen();
+    }
+
+    async _typenschildHochladen(key, datei) {
+      this._meldung(key, "Foto wird hochgeladen …");
+      try {
+        const bild = await verkleinern(datei);
+        const antwort = await this._hass.fetchWithAuth(`/api/pebs_hausanalyse/typenschild/${encodeURIComponent(key)}`, {
+          method: "POST", body: bild, headers: { "Content-Type": bild.type || "image/jpeg" },
+        });
+        const daten = await antwort.json().catch(() => ({}));
+        if (antwort.ok) this._meldung(key, "Foto vom Typenschild gespeichert.", 15000);
+        else this._meldung(key, `Hochladen fehlgeschlagen: ${daten.message || antwort.status}`);
+      } catch (err) {
+        this._meldung(key, `Hochladen fehlgeschlagen: ${err && err.message ? err.message : err}`);
+      }
     }
 
     _raeumeHtml(raeume) {
@@ -545,8 +659,14 @@
 
     async _verbinden() {
       const root = this.shadowRoot;
-      root.querySelectorAll("textarea[data-entwurf]").forEach((t) => {
-        t.addEventListener("input", () => this._entwuerfe.set(t.dataset.entwurf, t.value));
+      root.querySelectorAll("input[data-typenschild]").forEach((eingabe) => {
+        eingabe.addEventListener("change", () => {
+          const datei = eingabe.files && eingabe.files[0];
+          if (datei) this._typenschildHochladen(eingabe.dataset.typenschild, datei);
+        });
+      });
+      root.querySelectorAll("textarea[data-entwurf], input[data-feld]").forEach((t) => {
+        t.addEventListener("input", () => this._entwuerfe.set(t.dataset.entwurf || `${t.dataset.k}|${t.dataset.feld}`, t.value));
         t.addEventListener("blur", () => {
           // erst nach einem Klick auf „So gewollt“ & Co. neu zeichnen, sonst ginge der Klick ins Leere
           setTimeout(() => {
@@ -582,6 +702,22 @@
             el.disabled = true;
             await this._dienst("befund_beantworten", { befund_id: el.dataset.id, antwort: el.dataset.wert, notiz });
             this._entwuerfe.delete(el.dataset.id);
+            el.disabled = false;
+          } else if (aktion === "geraet_speichern") {
+            const kasten = el.closest("details.geraet");
+            const daten = { geraet: el.dataset.geraet };
+            (kasten ? kasten.querySelectorAll("[data-feld]") : []).forEach((f) => { daten[f.dataset.feld] = f.value.trim(); });
+            for (const z of ["etikett_kwh", "baujahr"]) {
+              if (z in daten) {
+                const n = parseFloat(String(daten[z]).replace(/\./g, z === "baujahr" ? "" : ".").replace(",", "."));
+                daten[z] = Number.isFinite(n) ? n : 0;
+              }
+            }
+            el.disabled = true;
+            if (await this._dienst("geraet_angaben", daten)) {
+              for (const s of [...this._entwuerfe.keys()]) if (s.startsWith(`g|${el.dataset.geraet}|`)) this._entwuerfe.delete(s);
+              this._meldung(el.dataset.geraet, "Gerätedaten gespeichert.", 15000);
+            }
             el.disabled = false;
           } else if (aktion === "verlauf_laden") {
             await this._verlaufLaden(Number(el.dataset.wert) || VERLAUF_TAGE[0]);

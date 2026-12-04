@@ -215,3 +215,36 @@ def test_lampen_zaehler_nicht_bei_den_spruengen():
     D.meta["spruenge"] = {"sensor.esstisch_energy": 3, "sensor.nas": 2}
     befund = next(b for b in messwerte.analysieren(D).befunde if b.id == "messwerte.spruenge")
     assert "esstisch" not in befund.text.lower() and "nas" in befund.text.lower()
+
+
+def test_geraetedaten_vom_typenschild():
+    """Mit dem Verbrauch laut Energielabel wird gegen das eigene Gerät verglichen statt gegen typische Werte."""
+    D = hausdaten.bauen()
+    D.meta["geraete_daten"] = {"kuehlschrank": {"hersteller_modell": "Bosch KGV36VL32", "etikett_kwh": 300},
+                               "waschmaschine": {"etikett_kwh": 0.5}, "sensor.nas": {"etikett_kwh": 100}}
+    g = motor.analysieren(D)["bereiche"]["geraete"]
+    nach_id = {b["id"]: b for b in g["befunde"]}
+    b = nach_id["geraete.kuehlschrank_etikett"]
+    assert b["stufe"] == "warnung" and "Bosch KGV36VL32" in b["text"] and "2,5-mal" in b["text"]
+    assert b["kosten_kurz"] == "+156 €/Jahr" and "Bosch KGV36VL32" in b["quelle"]
+    assert "geraete.kuehlschrank_hoch" not in nach_id
+    assert nach_id["geraete.waschmaschine_energie"]["titel"].endswith("als laut Etikett")
+    assert "laut Etikett" in nach_id["geraete.waschmaschine_energie"]["kosten"]
+    assert nach_id["geraete.etikett_sensor.nas"]["kosten"]
+    kz = {k["key"]: k for k in g["kennzahlen"]}
+    assert "laut Etikett 300 kWh" in kz["kuehlschrank"]["vergleich"] and "laut Etikett 0,50 kWh" in kz["waschmaschine"]["vergleich"]
+    daten = {x["key"]: x for x in g["extra"]["geraete_daten"]}
+    assert daten["kuehlschrank"]["hersteller_modell"] == "Bosch KGV36VL32" and daten["kuehlschrank"]["einheit"] == "kWh/Jahr"
+    assert daten["waschmaschine"]["einheit"] == "kWh je Lauf" and daten["sensor.nas"]["einheit"] == "kWh/Jahr"
+    assert daten["sensor.nas"]["bild"] == "image.hausanalyse_typenschild_nas"
+
+    # Verbrauch passt zum Etikett: kein Defekt, aber ein Stromfresser
+    D = hausdaten.bauen()
+    D.meta["geraete_daten"] = {"kuehlschrank": {"etikett_kwh": 700}}
+    nach_id = {b["id"]: b for b in motor.analysieren(D)["bereiche"]["geraete"]["befunde"]}
+    assert nach_id["geraete.kuehlschrank_hoch"]["titel"].endswith("so viel wie laut Etikett")
+    assert "geraete.kuehlschrank_etikett" not in nach_id
+
+    # ohne Gerätedaten: der Tipp sagt, wo man sie einträgt
+    nach_id = {b["id"]: b for b in motor.analysieren(hausdaten.bauen())["bereiche"]["geraete"]["befunde"]}
+    assert "Typenschilder" in nach_id["geraete.kuehlschrank_hoch"]["tipp"]

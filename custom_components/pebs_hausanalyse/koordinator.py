@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+from pathlib import Path
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -26,13 +27,17 @@ from . import datenquellen
 from .analyse import messung, motor
 from .analyse import verlauf as befund_verlauf
 from .analyse.basis import Daten
+from .analyse.energie import GERAETE_ARTEN, GERAETE_NAMEN, geraet_slug
 from .const import (
     ANALYSE_MINUTE,
+    DATEI_ORDNER,
     DOMAIN,
     GERAET,
+    GERAETE_DATEN_FELDER,
     LIVE_MINUTEN,
     REPO,
     SIGNAL_NEU,
+    SIGNAL_TYPENSCHILD,
     SPEICHER_VERSION,
     STANDARD,
     START_VERZOEGERUNG_S,
@@ -53,7 +58,7 @@ class Hausanalyse:
         # Verlauf der Befunde mit allen Texten – eigene Datei, weil er mit der Zeit groß wird
         self.verlauf_speicher: Store[dict[str, Any]] = Store(hass, SPEICHER_VERSION, f"{DOMAIN}.{entry.entry_id}.verlauf")
         self.befund_verlauf: dict[str, Any] = befund_verlauf.neu()
-        self.zustand: dict[str, Any] = {"messung": messung.neu(), "ausgeblendet": {}, "antworten": {}}
+        self.zustand: dict[str, Any] = {"messung": messung.neu(), "ausgeblendet": {}, "antworten": {}, "geraete": {}}
         self.ergebnis: dict[str, Any] = {}
         self._alle_befunde: list[dict[str, Any]] = []
         self.daten: dict[str, Any] = {}
@@ -83,6 +88,8 @@ class Hausanalyse:
             self.zustand.update(gespeichert)
         self.zustand["messung"] = messung.gueltig(self.zustand.get("messung"))
         self.befund_verlauf = befund_verlauf.gueltig(await self.verlauf_speicher.async_load())
+        # die Bilder der Typenschilder entstehen vor dem Laden – jetzt ihren Stand übernehmen
+        async_dispatcher_send(self.hass, SIGNAL_TYPENSCHILD, None)
         if self.zustand.get("test_temperatur"):
             self.opt["test_temperatur"] = self.zustand["test_temperatur"]
         self.daten.setdefault("fuehler", datenquellen.fuehler_suchen(self.hass, self.opt))
@@ -172,7 +179,8 @@ class Hausanalyse:
         c = self.daten
         ids = datenquellen.zustands_ids(self.opt, c.get("geschwister", {}), c.get("fuehler"), c.get("lampen"))
         meta = {"spruenge": c.get("spruenge", {}), "ausgeblendet": dict(self.zustand.get("ausgeblendet") or {}),
-                "antworten": dict(self.zustand.get("antworten") or {}), "fuehler": list(c.get("fuehler") or [])}
+                "antworten": dict(self.zustand.get("antworten") or {}), "geraete_daten": dict(self.zustand.get("geraete") or {}),
+                "fuehler": list(c.get("fuehler") or [])}
         return Daten(
             jetzt=dt_util.now(),
             cfg=dict(self.opt),
@@ -331,6 +339,81 @@ class Hausanalyse:
                                                 {"entity_id": eid, "value": a["wert"]}, blocking=True)
         _LOGGER.info("Messung: %s → %s", eid, a)
 
+    # ------------------------------------------------------------------ Gerätedaten und Typenschild-Fotos
+
+    def geraete_liste(self) -> list[tuple[str, str]]:
+        """Geräte, zu denen sich Daten und ein Foto vom Typenschild eintragen lassen: (Schlüssel, Name)."""
+        liste = [(art, GERAETE_NAMEN[art]) for art in GERAETE_ARTEN if self.opt.get(art)]
+        weitere = self.opt.get("weitere_geraete") or []
+        for eid in [weitere] if isinstance(weitere, str) else weitere:
+            s = self.hass.states.get(eid)
+            name = s.attributes.get("friendly_name") if s else None
+            liste.append((eid, str(name or eid)))
+        return liste
+
+    def typenschild_pfad(self, key: str) -> str:
+        return self.hass.config.path(DATEI_ORDNER, f"typenschild_{geraet_slug(key)}.jpg")
+
+    def _geraet_pruefen(self, key: str) -> None:
+        if key not in dict(self.geraete_liste()):
+            raise ValueError(f"Unbekanntes Gerät „{key}“ – möglich sind: {', '.join(k for k, _ in self.geraete_liste())}.")
+
+    async def async_geraet_angaben(self, key: str, angaben: dict[str, Any], loeschen: bool = False) -> dict[str, Any]:
+        """Daten vom Typenschild bzw. Energielabel eines Geräts speichern (nur die übergebenen Felder; leer = löschen)."""
+        self._geraet_pruefen(key)
+        alle = dict(self.zustand.get("geraete") or {})
+        if loeschen:
+            alle.pop(key, None)
+            await self.hass.async_add_executor_job(_datei_loeschen, self.typenschild_pfad(key))
+        else:
+            g = dict(alle.get(key) or {})
+            for feld in GERAETE_DATEN_FELDER:
+                if feld not in angaben:
+                    continue
+                wert = angaben[feld]
+                if feld in ("etikett_kwh", "baujahr"):
+                    try:
+                        zahl = float(str(wert).replace(",", ".")) if wert not in (None, "") else 0.0
+                    except ValueError:
+                        zahl = 0.0
+                    if zahl > 0:
+                        g[feld] = int(zahl) if feld == "baujahr" else round(zahl, 3)
+                    else:
+                        g.pop(feld, None)
+                elif str(wert or "").strip():
+                    g[feld] = str(wert).strip()[:500]
+                else:
+                    g.pop(feld, None)
+            g["geaendert"] = dt_util.now().isoformat()
+            alle[key] = g
+        self.zustand["geraete"] = alle
+        self._speichern()
+        async_dispatcher_send(self.hass, SIGNAL_TYPENSCHILD, key)
+        await self.async_analysieren("Gerätedaten", voll=False)
+        return {"geraet": key, "angaben": alle.get(key)}
+
+    async def async_typenschild_speichern(self, key: str, daten: bytes) -> dict[str, Any]:
+        """Foto vom Typenschild speichern (JPEG, PNG oder WebP); es erscheint als Bild-Entität des Geräts."""
+        self._geraet_pruefen(key)
+        if daten[:3] == b"\xff\xd8\xff":
+            typ = "image/jpeg"
+        elif daten[:8] == b"\x89PNG\r\n\x1a\n":
+            typ = "image/png"
+        elif daten[:4] == b"RIFF" and daten[8:12] == b"WEBP":
+            typ = "image/webp"
+        else:
+            raise ValueError("Das ist kein Foto (JPEG, PNG oder WebP).")
+        await self.hass.async_add_executor_job(_datei_schreiben, self.typenschild_pfad(key), daten)
+        alle = dict(self.zustand.get("geraete") or {})
+        g = dict(alle.get(key) or {})
+        g.update({"foto": dt_util.now().isoformat(), "foto_typ": typ})
+        alle[key] = g
+        self.zustand["geraete"] = alle
+        self._speichern()
+        async_dispatcher_send(self.hass, SIGNAL_TYPENSCHILD, key)
+        await self.async_analysieren("Typenschild", voll=False)
+        return {"geraet": key, "foto": g["foto"], "bytes": len(daten)}
+
     # ------------------------------------------------------------------ Befunde beantworten und ausblenden
 
     def _befund(self, befund_id: str) -> dict[str, Any] | None:
@@ -379,3 +462,15 @@ class Hausanalyse:
     @callback
     def _speichern(self) -> None:
         self.speicher.async_delay_save(lambda: dict(self.zustand), 10)
+
+
+def _datei_schreiben(pfad: str, daten: bytes) -> None:
+    ziel = Path(pfad)
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    zwischen = ziel.with_suffix(".tmp")
+    zwischen.write_bytes(daten)
+    zwischen.replace(ziel)
+
+
+def _datei_loeschen(pfad: str) -> None:
+    Path(pfad).unlink(missing_ok=True)

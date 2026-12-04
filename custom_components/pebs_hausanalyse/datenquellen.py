@@ -302,7 +302,9 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
     trv_fuehler = [g["temp"] for g in geschwister.values() if g.get("temp")]
     lampen = lampen_messung(hass, _listen(opt, ("lichter",)))
 
-    zaehler = _ids(opt, ZAEHLER) + _listen(opt, ZAEHLER_LISTEN) + [g["energie"] for g in lampen.values() if g.get("energie")]
+    # Energiesensoren der Lampen nur, wo es keinen Leistungssensor gibt (Powercalc-Zähler springen beim Neustart gern)
+    zaehler = (_ids(opt, ZAEHLER) + _listen(opt, ZAEHLER_LISTEN)
+               + [g["energie"] for g in lampen.values() if g.get("energie") and not g.get("leistung")])
     mess = (_ids(opt, MESSWERTE) + _listen(opt, MESSWERT_LISTEN) + _listen(opt, ("raumfuehler",)) + trv_fuehler
             + [g["leistung"] for g in lampen.values() if g.get("leistung")])
     faktoren = {opt[k]: f for k, f in GRENZ_FAKTOR.items() if opt.get(k)}

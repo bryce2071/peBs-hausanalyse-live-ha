@@ -216,7 +216,8 @@ def analysieren(D: Daten) -> Bereich:
         if D.c("akku_soc"):
             leer = 0
             naechte = 0
-            nachtbezug = 0.0
+            nachtbezug = 0.0  # Netzbezug fürs Haus 0–7 Uhr, ohne das Laden des Autos
+            moeglich = 0.0  # davon hätte ein voller Akku höchstens so viel decken können
             for i in range(0, 7):
                 s = D.tagesbeginn(D.heute - dt.timedelta(days=i))
                 werte = [z.minimum for z in D.stundenzeilen(D.c("akku_soc"), s, s + dt.timedelta(hours=7)) if z.minimum is not None]
@@ -224,13 +225,18 @@ def analysieren(D: Daten) -> Bereich:
                     naechte += 1
                     if min(werte) <= 10:
                         leer += 1
-                    nachtbezug += D.summe(D.c("netz_bezug"), s, min(D.jetzt, s + dt.timedelta(hours=7)), abdeckung=0.5) or 0.0
+                    e_n = min(D.jetzt, s + dt.timedelta(hours=7))
+                    haus = max(0.0, (D.summe(D.c("netz_bezug"), s, e_n, abdeckung=0.5) or 0.0)
+                               - (D.summe(D.c("wallbox_energie"), s, e_n, abdeckung=0.5) or 0.0))
+                    nachtbezug += haus
+                    moeglich += min(haus, kap) if kap else haus
             if naechte >= 5 and leer >= naechte - 1:
                 B.neu(
                     "akku_nachts_leer", "info", "Akku ist nachts meist leer",
                     f"In {leer} der letzten {naechte} Nächte fiel der Ladestand auf 10 % oder darunter.",
-                    kosten=f"nachts (0–7 Uhr) kamen in diesen {naechte} Nächten {de(nachtbezug, 0)} kWh aus dem Netz ≈ {euro(nachtbezug * p)} "
-                    f"({ct(p)}) – aus dem Akku hätte eine kWh nur die entgangene Vergütung ({ct(verg)}) gekostet.",
+                    kosten=f"nachts (0–7 Uhr) kamen in diesen {naechte} Nächten {de(nachtbezug, 0)} kWh fürs Haus aus dem Netz (ohne Auto) "
+                    f"≈ {euro(nachtbezug * p)}. Mit vollem Akku wären bis zu {de(moeglich, 0)} kWh davon Sonnenstrom gewesen – "
+                    f"≈ {euro(moeglich * (p - verg))} weniger ({ct(p)} statt der entgangenen Vergütung von {ct(verg)}).",
                     kosten_kurz=kurz(nachtbezug * p, f"{naechte} Nächte"),
                     warum="Im Winter liefert die PV zu wenig, um den Akku für die Nacht zu füllen – das ist normal. Im Sommer wäre es "
                     "ein Zeichen für einen zu kleinen Speicher oder große Verbraucher in der Nacht (Wallbox, Wärmepumpe).",

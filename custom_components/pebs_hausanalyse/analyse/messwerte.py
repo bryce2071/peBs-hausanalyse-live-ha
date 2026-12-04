@@ -56,7 +56,8 @@ def analysieren(D: Daten) -> Bereich:
         )
     spruenge = {e: n for e, n in (D.meta.get("spruenge") or {}).items() if n}
     wp_ids = {D.c(k) for k in ("wp_waerme_heizen", "wp_waerme_ww", "wp_strom_heizen", "wp_strom_ww")}
-    andere = {e: n for e, n in spruenge.items() if e not in wp_ids}
+    lampen_ids = {s for g in D.lampen.values() for s in g.values()}  # Lampen-Zähler nutzt nur die Lichtkosten
+    andere = {e: n for e, n in spruenge.items() if e not in wp_ids and e not in lampen_ids}
     if andere:
         B.neu(
             "spruenge", "info", "Zähler mit unplausiblen Sprüngen",

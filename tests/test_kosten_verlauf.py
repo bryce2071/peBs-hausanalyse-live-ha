@@ -205,3 +205,13 @@ def test_verlauf_merkt_sich_die_antwort():
     verlauf.fortschreiben(v, [b], JETZT)
     assert verlauf.fortschreiben(v, [{**b, "antwort": {"art": "gewollt", "notiz": "so ist es"}}], JETZT + dt.timedelta(minutes=5)) is True
     assert v["eintraege"][0]["antwort"] == {"art": "gewollt", "notiz": "so ist es"}
+
+
+def test_lampen_zaehler_nicht_bei_den_spruengen():
+    from pebs_hausanalyse.analyse import messwerte
+
+    D = hausdaten.bauen()
+    D.lampen = {"light.esstisch": {"leistung": "sensor.esstisch_power", "energie": "sensor.esstisch_energy"}}
+    D.meta["spruenge"] = {"sensor.esstisch_energy": 3, "sensor.nas": 2}
+    befund = next(b for b in messwerte.analysieren(D).befunde if b.id == "messwerte.spruenge")
+    assert "esstisch" not in befund.text.lower() and "nas" in befund.text.lower()

@@ -377,6 +377,12 @@ async def test_geraetedaten_und_typenschild(monkeypatch):
     await a.async_start()
     await a.async_analysieren("Test")
     assert {k for k, _ in a.geraete_liste()} == {"kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "sensor.nas"}
+    # Name eines weiteren Geräts ohne Anzeigenamen im Zustand (z. B. gleich nach dem Start): aus den Registries
+    hass.registry = {"sensor.nas": NS(name=None, original_name="Energie", has_entity_name=True, device_id="d1")}
+    hass.geraete = {"d1": NS(name="Synology NAS", name_by_user=None)}
+    assert dict(a.geraete_liste())["sensor.nas"] == "Synology NAS Energie"
+    hass.registry = {}
+    assert dict(a.geraete_liste())["sensor.nas"] == "nas"
 
     # Daten vom Typenschild: Komma als Dezimalzeichen, Leerzeichen weg; der Vergleich nutzt sie sofort
     erg = await a.async_geraet_angaben("kuehlschrank", {"hersteller_modell": "  Bosch KGV36VL32 ", "etikett_kwh": "300,5",

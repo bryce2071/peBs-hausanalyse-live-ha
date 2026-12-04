@@ -11,6 +11,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -346,10 +347,26 @@ class Hausanalyse:
         liste = [(art, GERAETE_NAMEN[art]) for art in GERAETE_ARTEN if self.opt.get(art)]
         weitere = self.opt.get("weitere_geraete") or []
         for eid in [weitere] if isinstance(weitere, str) else weitere:
-            s = self.hass.states.get(eid)
-            name = s.attributes.get("friendly_name") if s else None
-            liste.append((eid, str(name or eid)))
+            liste.append((eid, self._anzeigename(eid)))
         return liste
+
+    def _anzeigename(self, eid: str) -> str:
+        """Name einer Entität – auch direkt nach dem Start, wenn ihr Zustand noch fehlt (dann aus den Registries)."""
+        s = self.hass.states.get(eid)
+        if s and s.attributes.get("friendly_name"):
+            return str(s.attributes["friendly_name"])
+        eintrag = er.async_get(self.hass).async_get(eid)
+        if eintrag and getattr(eintrag, "name", None):
+            return str(eintrag.name)
+        if eintrag:
+            name = getattr(eintrag, "original_name", None)
+            if getattr(eintrag, "has_entity_name", False) and getattr(eintrag, "device_id", None):
+                geraet = dr.async_get(self.hass).async_get(eintrag.device_id)
+                gname = (geraet.name_by_user or geraet.name) if geraet else None
+                name = " ".join(str(t) for t in (gname, name) if t) or None
+            if name:
+                return str(name)
+        return eid.split(".", 1)[-1].replace("_", " ")
 
     def typenschild_pfad(self, key: str) -> str:
         return self.hass.config.path(DATEI_ORDNER, f"typenschild_{geraet_slug(key)}.jpg")

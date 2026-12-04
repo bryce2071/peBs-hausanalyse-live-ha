@@ -381,6 +381,10 @@ async def test_geraetedaten_und_typenschild(monkeypatch):
     hass.registry = {"sensor.nas": NS(name=None, original_name="Energie", has_entity_name=True, device_id="d1")}
     hass.geraete = {"d1": NS(name="Synology NAS", name_by_user=None)}
     assert dict(a.geraete_liste())["sensor.nas"] == "Synology NAS Energie"
+    hass.registry["sensor.nas"].name = "Verbrauch kWh"  # eigener Name: der Gerätename steht trotzdem davor
+    assert dict(a.geraete_liste())["sensor.nas"] == "Synology NAS Verbrauch kWh"
+    hass.registry["sensor.nas"].name = "Synology NAS Strom"
+    assert dict(a.geraete_liste())["sensor.nas"] == "Synology NAS Strom"
     hass.registry = {}
     assert dict(a.geraete_liste())["sensor.nas"] == "nas"
 

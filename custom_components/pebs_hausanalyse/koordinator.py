@@ -356,14 +356,14 @@ class Hausanalyse:
         if s and s.attributes.get("friendly_name"):
             return str(s.attributes["friendly_name"])
         eintrag = er.async_get(self.hass).async_get(eid)
-        if eintrag and getattr(eintrag, "name", None):
-            return str(eintrag.name)
         if eintrag:
-            name = getattr(eintrag, "original_name", None)
+            name = getattr(eintrag, "name", None) or getattr(eintrag, "original_name", None)
             if getattr(eintrag, "has_entity_name", False) and getattr(eintrag, "device_id", None):
+                # Gerätename vorne wie in Home Assistant – außer er steht schon im eigenen Namen
                 geraet = dr.async_get(self.hass).async_get(eintrag.device_id)
                 gname = (geraet.name_by_user or geraet.name) if geraet else None
-                name = " ".join(str(t) for t in (gname, name) if t) or None
+                if gname and not (name and str(name).startswith(str(gname))):
+                    name = f"{gname} {name}" if name else gname
             if name:
                 return str(name)
         return eid.split(".", 1)[-1].replace("_", " ")

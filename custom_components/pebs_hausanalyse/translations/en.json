@@ -150,9 +150,15 @@
           "trockner": "Dryer",
           "geschirrspueler": "Dishwasher",
           "weitere_geraete": "Other devices",
-          "lichter": "Lights"
+          "lichter": "Lights",
+          "lampe_watt": "Power per light without measurement",
+          "lampen_watt": "Power of individual lights"
         },
-        "data_description": {}
+        "data_description": {
+          "lichter": "No groups. If a light has a power or energy sensor on the same device (e.g. from Powercalc), costs are calculated with it.",
+          "lampe_watt": "Used for the cost of lights without power measurement (LED bulbs mostly 5–10 W).",
+          "lampen_watt": "One light per line with watts, e.g. “LED strip TV = 14” (name or entity). Takes precedence over measurement and estimate."
+        }
       },
       "messung": {
         "title": "Radiator measurement",
@@ -208,6 +214,28 @@
         "beenden": "Finish",
         "abbrechen": "Cancel"
       }
+    },
+    "bereich": {
+      "options": {
+        "waermepumpe": "Heat pump",
+        "heizung": "Rooms & radiators",
+        "strom": "Electricity",
+        "pv": "PV & battery",
+        "mobilitaet": "Wallbox & EV",
+        "geraete": "Appliances",
+        "licht": "Lights",
+        "fenster": "Windows",
+        "messwerte": "Sensors",
+        "messung": "Radiator measurement"
+      }
+    },
+    "antwort": {
+      "options": {
+        "gewollt": "Intended",
+        "geaendert": "Changed / done",
+        "notiz": "Note only",
+        "zuruecksetzen": "Reset answer"
+      }
     }
   },
   "services": {
@@ -242,6 +270,42 @@
     "ergebnis": {
       "name": "Get result",
       "description": "Returns the complete last result."
+    },
+    "verlauf": {
+      "name": "Findings history",
+      "description": "Returns the stored findings of the last days with all texts (text, cost, why, tip) and since when / until when they existed – including those no longer shown.",
+      "fields": {
+        "tage": {
+          "name": "Days",
+          "description": "How far back (default 14)."
+        },
+        "bereich": {
+          "name": "Area",
+          "description": "Only this area, e.g. licht, strom, waermepumpe (empty = all)."
+        },
+        "nur_beendet": {
+          "name": "Ended only",
+          "description": "Only findings that are no longer shown."
+        }
+      }
+    },
+    "befund_beantworten": {
+      "name": "Answer a finding",
+      "description": "Answer a finding: intended (turns green, no longer counted as a problem), changed (hidden for 12 hours, shown again if it persists), note only, or reset.",
+      "fields": {
+        "befund_id": {
+          "name": "Finding",
+          "description": "ID of the finding."
+        },
+        "antwort": {
+          "name": "Answer",
+          "description": "gewollt, geaendert, notiz or zuruecksetzen."
+        },
+        "notiz": {
+          "name": "Reason / note",
+          "description": "Why it is like this or what was changed."
+        }
+      }
     }
   }
 }

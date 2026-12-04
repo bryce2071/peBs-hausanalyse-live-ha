@@ -231,6 +231,34 @@ def struktur(hass: HomeAssistant, entitaeten: list[str], thermostate: list[str])
     return bereiche, etagen, geschwister
 
 
+def lampen_messung(hass: HomeAssistant, lichter: list[str]) -> dict[str, dict[str, str]]:
+    """Leistungs- und Energiesensor je Lampe: am selben Gerät (z. B. von Powercalc oder einem Dimmer mit Messung),
+    sonst nach Namen (sensor.<lampe>_power / _energy)."""
+    ereg = er.async_get(hass)
+    ergebnis: dict[str, dict[str, str]] = {}
+    for lampe in lichter:
+        g: dict[str, str] = {}
+        eintrag = ereg.async_get(lampe)
+        if eintrag and eintrag.device_id:
+            kandidaten = [e for e in er.async_entries_for_device(ereg, eintrag.device_id)
+                          if e.domain == "sensor" and not e.disabled_by]
+            # Powercalc zuerst – dessen Werte gehören sicher zur Lampe
+            kandidaten.sort(key=lambda e: e.platform != "powercalc")
+            for e in kandidaten:
+                klasse = e.device_class or e.original_device_class
+                if klasse == "power":
+                    g.setdefault("leistung", e.entity_id)
+                elif klasse == "energy":
+                    g.setdefault("energie", e.entity_id)
+        objekt = lampe.split(".", 1)[-1]
+        for art, endung in (("leistung", "power"), ("energie", "energy")):
+            if art not in g and hass.states.get(f"sensor.{objekt}_{endung}") is not None:
+                g[art] = f"sensor.{objekt}_{endung}"
+        if g:
+            ergebnis[lampe] = g
+    return ergebnis
+
+
 async def wetter(hass: HomeAssistant, eid: str | None) -> list[dict[str, Any]]:
     if not eid or not hass.states.get(eid):
         return []
@@ -272,9 +300,11 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
     thermostate = _listen(opt, ("thermostate",))
     bereiche, etagen, geschwister = struktur(hass, alle_entitaeten(opt), thermostate)
     trv_fuehler = [g["temp"] for g in geschwister.values() if g.get("temp")]
+    lampen = lampen_messung(hass, _listen(opt, ("lichter",)))
 
-    zaehler = _ids(opt, ZAEHLER) + _listen(opt, ZAEHLER_LISTEN)
-    mess = _ids(opt, MESSWERTE) + _listen(opt, MESSWERT_LISTEN) + _listen(opt, ("raumfuehler",)) + trv_fuehler
+    zaehler = _ids(opt, ZAEHLER) + _listen(opt, ZAEHLER_LISTEN) + [g["energie"] for g in lampen.values() if g.get("energie")]
+    mess = (_ids(opt, MESSWERTE) + _listen(opt, MESSWERT_LISTEN) + _listen(opt, ("raumfuehler",)) + trv_fuehler
+            + [g["leistung"] for g in lampen.values() if g.get("leistung")])
     faktoren = {opt[k]: f for k, f in GRENZ_FAKTOR.items() if opt.get(k)}
     stunden, spruenge = await statistik(
         hass, zaehler + mess, jetzt - dt.timedelta(days=HISTORIE_TAGE), jetzt, "hour", faktoren
@@ -302,14 +332,16 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
         "bereiche": bereiche,
         "etagen": etagen,
         "geschwister": geschwister,
+        "lampen": lampen,
         "vorhersage": vorhersage,
         "spruenge": spruenge,
         "fuehler": fuehler,
     }
 
 
-def zustands_ids(opt: dict[str, Any], geschwister: dict[str, dict[str, str]], fuehler: list[str] | None = None) -> list[str]:
+def zustands_ids(opt: dict[str, Any], geschwister: dict[str, dict[str, str]], fuehler: list[str] | None = None,
+                 lampen: dict[str, dict[str, str]] | None = None) -> list[str]:
     ids = [*alle_entitaeten(opt), "sun.sun", *(fuehler or [])]
-    for g in geschwister.values():
+    for g in [*geschwister.values(), *(lampen or {}).values()]:
         ids += list(g.values())
     return ids

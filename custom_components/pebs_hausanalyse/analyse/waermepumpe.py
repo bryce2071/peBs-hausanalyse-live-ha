@@ -17,7 +17,8 @@ from .basis import (
     regression,
     wert_um,
 )
-from .energie import geraete_ids, gesamtverbrauch, ladetage
+from .energie import geraete_ids, gesamtverbrauch, ladetage, wp_strom
+from .kosten import KEINE, NUR_AUSWERTUNG, ct, euro, kurz, strompreis
 
 KEY = "waermepumpe"
 
@@ -88,6 +89,23 @@ def analysieren(D: Daten) -> Bereich:
     letzte7 = tage60[-7:]
     letzte30 = tage60[-30:]
     z7, z30 = zeitraum(letzte7), zeitraum(letzte30)
+
+    # Für die Kosten: Strompreis, Strom der letzten 7/30 Tage (gemessener Zähler, sonst Steuerung), Anteil Heizen an der
+    # Wärme, und wie viel der Zähler im Verhältnis zur Steuerung zeigt (rechnet Werte der Steuerung auf den Zähler um)
+    p = strompreis(D)
+    isg30 = _summe(z30["e_h"], z30["e_ww"])
+    w30 = _summe(z30["w_h"], z30["w_ww"])
+    faktor = 1.0
+    if D.c("wp_strom_messung") and z30["e_mess"] and isg30 and isg30 > 20:
+        faktor = max(0.3, min(2.0, z30["e_mess"] / isg30))
+    anteil_heizen = max(0.0, min(1.0, (z30["w_h"] or 0.0) / w30)) if w30 else 0.85
+    strom7 = wp_strom(D, D.tagesbeginn(letzte7[0]), D.tagesbeginn(D.heute))
+    strom30 = wp_strom(D, D.tagesbeginn(letzte30[0]), D.tagesbeginn(D.heute))
+
+    def strom_am(tag: dt.date) -> float | None:
+        """Strom der Wärmepumpe an einem Tag: gemessener Zähler, sonst Steuerung."""
+        x = daten.get(tag) or {}
+        return x.get("e_mess") if D.c("wp_strom_messung") and x.get("e_mess") is not None else isg_strom(x)
     cop_gestern = _cop(waerme(daten[gestern]), isg_strom(daten[gestern]), 1.0)
     cop7 = _cop(_summe(z7["w_h"], z7["w_ww"]), _summe(z7["e_h"], z7["e_ww"]), 3)
     cop30 = _cop(_summe(z30["w_h"], z30["w_ww"]), _summe(z30["e_h"], z30["e_ww"]), 10)
@@ -105,7 +123,8 @@ def analysieren(D: Daten) -> Bereich:
 
     if cop_gestern is not None or cop7 is not None:
         B.kennzahl("cop_gestern", "Arbeitszahl gestern", cop_gestern, "", 2, symbol="mdi:gauge",
-                   vergleich=f"7 Tage {de(cop7, 2)} · 30 Tage {de(cop30, 2)}")
+                   vergleich=f"7 Tage {de(cop7, 2)} · 30 Tage {de(cop30, 2)}"
+                   + (f" · 1 kWh Wärme ≈ {de(p / cop_gestern * 100, 1)} ct" if cop_gestern else ""))
     if cop_saison is not None:
         B.kennzahl("cop_saison", "Arbeitszahl seit 1.9.", cop_saison, "", 2, symbol="mdi:calendar-range",
                    vergleich=f"Feldtest Luft/Wasser mit Heizkörpern Ø {de(V.JAZ_LUFT_HEIZKOERPER, 1)}")
@@ -115,7 +134,7 @@ def analysieren(D: Daten) -> Bereich:
     heute_e = D.heute_bisher(D.c("wp_strom_messung")) if D.c("wp_strom_messung") else _summe(
         D.heute_bisher(D.c("wp_strom_heizen")), D.heute_bisher(D.c("wp_strom_ww")))
     B.kennzahl("heute", "Heute Wärme / Strom", None, text=f"{de(heute_w, 0)} / {de(heute_e, 1)} kWh",
-               symbol="mdi:fire")
+               symbol="mdi:fire", vergleich=f"Strom bisher ≈ {euro(heute_e * p)}" if heute_e is not None else None)
 
     # --- Heizwärme je Gradtag
     def kd(t: dt.date) -> float | None:
@@ -145,6 +164,29 @@ def analysieren(D: Daten) -> Bereich:
         heiz_jahr = reg_w[1] * gt_jahr + max(0.0, reg_w[0]) * heiztage
     elif je_kd_basis or je_kd7:
         heiz_jahr = (je_kd_basis or je_kd7 or 0) * gt_jahr
+    # Strom der Wärmepumpe aufs Jahr (Heizung + Warmwasser): letzte 12 Monate, sonst über die Gradtage hochgerechnet
+    strom_ids = [D.c("wp_strom_messung")] if D.c("wp_strom_messung") else [x for x in (D.c("wp_strom_heizen"), D.c("wp_strom_ww")) if x]
+    strom_jahr: float | None = None
+    strom_quelle = ""
+    if strom_ids:
+        jahr_werte = [_summe(*(D.tag_summe(e, t) for e in strom_ids)) for t in (gestern - dt.timedelta(days=i) for i in range(365))]
+        vorhanden = [w for w in jahr_werte if w is not None]
+        if len(vorhanden) >= 330:
+            strom_jahr = sum(vorhanden) * 365 / len(vorhanden)
+            strom_quelle = "letzte 12 Monate"
+        else:
+            punkte_e = []
+            for t in tage60:
+                e = _summe(*(daten[t][k] for k in (("e_mess",) if D.c("wp_strom_messung") else ("e_h", "e_ww"))))
+                if e is not None and kd(t) is not None:
+                    punkte_e.append((kd(t), e))
+            reg = regression(punkte_e)
+            strom_jahr = (max(0.0, reg[0]) * 365 + reg[1] * gt_jahr) if reg and reg[1] > 0 and reg[2] >= 0.3 else None
+            strom_quelle = "hochgerechnet über die Gradtage"
+    heizstrom_jahr = strom_jahr * anteil_heizen if strom_jahr else None
+    # Für andere Bereiche (Räume, Fenster): Heizstrom im Jahr und eine plausible Arbeitszahl
+    D.meta["wp"] = {"heizstrom_jahr": heizstrom_jahr, "cop": max(2.0, min(5.0, cop30 or cop7 or 3.5)), "faktor": faktor}
+
     if heiz_jahr and flaeche > 20:
         je_m2 = heiz_jahr / flaeche
         B.kennzahl("heizwaerme_m2", "Heizwärme aufs Jahr", je_m2, "kWh/m²", 0, symbol="mdi:home-thermometer",
@@ -164,12 +206,17 @@ def analysieren(D: Daten) -> Bereich:
         offen_vorher = sum(D.dauer(f, D.tagesbeginn(tage60[-35]), D.tagesbeginn(letzte7[0]), ("on", "open")) for f in D.liste("fenster"))
         if offen7 > 0 and offen7 / 7 > max(1800, offen_vorher / 28 * 1.5):
             gruende.append(f"Fenster standen länger offen (Ø {de(offen7 / 7 / 3600, 1)} h am Tag)")
+        mehr_strom = strom7 * anteil_heizen * (1 - je_kd_basis / je_kd7) if strom7 is not None else None
         B.neu(
             "mehr_heizwaerme", "hinweis", "Haus braucht mehr Heizwärme als sonst",
             f"Je Gradtag gingen in den letzten 7 Tagen {de(je_kd7, 2)} kWh Wärme ins Haus, in den Wochen davor {de(je_kd_basis, 2)} kWh "
             f"({prozent(je_kd7 / je_kd_basis - 1, vorzeichen=True)}). Der Wert ist um das Wetter bereinigt.",
             warum=("Mögliche Gründe: " + aufzaehlung(gruende) + ".") if gruende else
             "Wetterbereinigt ist der Bedarf gestiegen. Häufige Gründe: höhere Raumtemperaturen, offene Fenster/Türen, Wind, weniger Sonne.",
+            kosten=(f"in den letzten 7 Tagen ≈ {euro(mehr_strom * p)} mehr Strom für die Wärmepumpe als bei gleichem Wetter in "
+                    f"den Wochen davor ({de(mehr_strom, 1)} kWh × {ct(p)}); so weiter ≈ {euro(mehr_strom * p / 7 * 30)} im Monat.")
+            if mehr_strom is not None else "nicht berechenbar – der Strom der Wärmepumpe fehlt.",
+            kosten_kurz=kurz(mehr_strom * p, "Woche", vorzeichen=True) if mehr_strom is not None else "",
             tipp="Raumtemperaturen und Lüftung prüfen. Ein Grad weniger spart rund 6 % Heizenergie.",
             quelle=V.PROZENT_JE_GRAD_QUELLE,
             symbol="mdi:home-alert",
@@ -206,19 +253,22 @@ def analysieren(D: Daten) -> Bereich:
             ww_max = D.tag_maximum(D.c("ww_temp"), gestern)
             if ww_max is not None and ww_max >= 55:
                 gruende.append(f"Warmwasser bis {de(ww_max, 0)} °C aufgeheizt (Legionellen-Programm?)")
+        strom_g = strom_am(gestern)
+        mehr_cop = strom_g * (1 - cop_gestern / erwartet) if strom_g is not None else None
         B.neu(
             "cop_schlechter", "hinweis", "Wärmepumpe arbeitete gestern weniger effizient",
             f"Arbeitszahl gestern {de(cop_gestern, 2)} – an Tagen mit ähnlicher Außentemperatur (Ø {de(t_gestern)} °C) sonst etwa {de(erwartet, 2)}.",
             warum=("Auffällig: " + aufzaehlung(gruende) + ".") if gruende else
             "Kein offensichtlicher Grund in den Daten. Mögliche Ursachen: höhere Vorlauftemperatur, Vereisung, häufiges Takten.",
+            kosten=(f"gestern ≈ {euro(mehr_cop * p)} mehr, als mit der üblichen Arbeitszahl nötig gewesen wäre "
+                    f"({de(mehr_cop, 1)} kWh × {ct(p)}).") if mehr_cop is not None else "nicht berechenbar.",
+            kosten_kurz=kurz(mehr_cop * p, vorzeichen=True) if mehr_cop is not None else "",
             tipp="Bleibt der Wert mehrere Tage niedrig: Außengerät (Laub, Schnee, Eis) und Einstellungen prüfen.",
             symbol="mdi:gauge-low",
         )
 
     # --- Plausibilität: ISG-Strom vs. echter Zähler, Energiebilanz
-    isg30 = _summe(z30["e_h"], z30["e_ww"])
     mess30 = z30["e_mess"]
-    w30 = _summe(z30["w_h"], z30["w_ww"])
     if isg30 and mess30 and mess30 > 20:
         abw = isg30 / mess30 - 1
         B.kennzahl("strom_vergleich", "Strom laut Steuerung / Zähler (30 T.)", None,
@@ -290,6 +340,8 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 "messung_plausibel", "warnung", "Strommessungen der Wärmepumpe passen nicht zusammen",
                 f"Die Steuerung meldet in 30 Tagen {de(isg30, 0)} kWh Strom, der Zähler {de(mess30, 0)} kWh ({prozent(abw, vorzeichen=True)}).",
+                kosten=f"{NUR_AUSWERTUNG}. In 30 Tagen kostete die Wärmepumpe ≈ {euro(mess30 * p)} laut Zähler bzw. "
+                f"≈ {euro(isg30 * p)} laut Steuerung ({ct(p)}).",
                 warum=" ".join(saetze) or "Einer der beiden Werte stimmt nicht.",
                 tipp="Echte Arbeitszahlen gibt es nur mit Wärmemengenzähler. Bis dahin vergleicht die Analyse vor allem mit euren eigenen "
                 "Vortagen – Trends (besser/schlechter) bleiben aussagekräftig. Beim Stromzähler prüfen, ob alle Phasen der Wärmepumpe "
@@ -302,6 +354,7 @@ def analysieren(D: Daten) -> Bereich:
         B.neu(
             "leistung_negativ", "info", "Leistung der Wärmepumpe wird negativ gemessen",
             f"Der Zähler zeigt gerade {de(leistung, 0)} W, obwohl der Verdichter läuft.",
+            kosten="keine – betrifft nur die Anzeige.",
             warum="Die Stromzangen sitzen vermutlich andersherum. Die Analyse rechnet mit dem Betrag.",
             tipp="Für korrekte Anzeigen in anderen Karten die Zangen umdrehen oder in der Shelly-App die Richtung umkehren.",
             symbol="mdi:swap-horizontal",
@@ -322,6 +375,9 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     "takten", "hinweis", "Wärmepumpe taktet",
                     f"Gestern {len(laeufe)} Starts mit im Mittel nur {de(dauer_min, 0)} Minuten Laufzeit.",
+                    kosten=(f"schwer genau zu beziffern; je 5 % Effizienzverlust ≈ {euro((strom_am(gestern) or 0) * 0.05 * p)} am Tag "
+                            f"bzw. ≈ {euro((strom_am(gestern) or 0) * 0.05 * p * 30)} im Monat ({de(strom_am(gestern), 1)} kWh Strom gestern, "
+                            f"{ct(p)}).") if strom_am(gestern) else "schwer zu beziffern – kurze Läufe kosten Effizienz.",
                     warum="Kurze Läufe kosten Effizienz und verschleißen den Verdichter. Typisch, wenn die Wärmepumpe mehr leisten kann, als "
                     "das Haus gerade abnimmt, oder wenn viele Heizkörper zugedreht sind.",
                     tipp="Heizkörper möglichst offen lassen (Raumtemperatur über die Heizkurve statt über zugedrehte Ventile), "
@@ -338,6 +394,7 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 "sperrzeit", "info", "Lange Sperrzeit des Netzbetreibers",
                 f"Gestern war die Wärmepumpe {de(gesperrt / 3600, 1)} h gesperrt.",
+                kosten=f"{KEINE} – nur etwas schlechtere Arbeitszahl beim Nachholen.",
                 warum="In der Sperrzeit läuft keine Heizung; danach muss die Wärmepumpe nachholen (höhere Leistung, schlechtere Arbeitszahl).",
                 symbol="mdi:transmission-tower-off",
             )
@@ -378,9 +435,15 @@ def analysieren(D: Daten) -> Bereich:
         if u is not None:
             B.kennzahl("ueberhoehung", "Vorlauf WP über Soll", u, "K", 1, symbol="mdi:thermometer-chevron-up")
             if u >= 5:
+                anteil_mehr = min(0.5, u * V.COP_JE_KELVIN)
+                monat = (strom30 or 0.0) * anteil_heizen * anteil_mehr * p
+                jahr = heizstrom_jahr * anteil_mehr * p if heizstrom_jahr else None
                 B.neu(
                     "vorlauf_hoch", "hinweis", "Wärmepumpe heizt wärmer als nötig",
                     f"Beim Heizen lag der Vorlauf der Wärmepumpe in den letzten 3 Tagen im Mittel {de(u, 1)} K über dem, was der Heizkreis verlangt.",
+                    kosten=(f"grob ≈ {euro(monat)} im Monat" + (f" bzw. ≈ {euro(jahr)} im Jahr" if jahr else "")
+                            + f" – {de(u, 1)} K × {de(V.COP_JE_KELVIN * 100, 1)} % ≈ {prozent(anteil_mehr)} mehr Strom fürs Heizen ({ct(p)})."),
+                    kosten_kurz=kurz(jahr, "Jahr") if jahr else kurz(monat, "Monat"),
                     warum=(
                         f"Im Mittel Vorlauf {de(mittel(vor_werte))} °C bei einem Heizkreis-Soll von {de(mittel(soll_werte))} °C"
                         + (f"; selbst der Rücklauf kommt mit {de(mittel(rueck_werte))} °C wärmer zurück, als der Heizkreis braucht – "
@@ -396,6 +459,7 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     "spreizung_klein", "info", "Kleine Spreizung beim Heizen",
                     f"Vor- und Rücklauf der Wärmepumpe liegen beim Heizen nur {de(sp, 1)} K auseinander.",
+                    kosten=f"{KEINE} – zeigt nur, dass gerade wenig Wärme abgenommen wird.",
                     warum="Sehr viel Durchfluss bei wenig Wärmeabnahme – typisch, wenn viele Heizkörper zu sind oder der Puffer "
                     "schon warm ist.",
                     symbol="mdi:arrow-collapse-vertical",
@@ -420,10 +484,13 @@ def analysieren(D: Daten) -> Bereich:
     # --- Warmwasser
     ww30 = [daten[t]["w_ww"] for t in letzte30]
     ww_tag = mittel(ww30)
+    # Arbeitszahl beim Warmwasser (Steuerung); Strom auf den Zähler umgerechnet
+    cop_ww = z30["w_ww"] / z30["e_ww"] if z30["w_ww"] and z30["e_ww"] and z30["e_ww"] > 5 else 2.8
     if ww_tag is not None and flaeche > 20:
         ref = V.WARMWASSER_KWH_M2 * flaeche / 365
+        ww_strom_tag = ww_tag / cop_ww * faktor
         B.kennzahl("warmwasser", "Warmwasser-Wärme je Tag", ww_tag, "kWh", 1, symbol="mdi:water-boiler",
-                   vergleich=f"Rechenwert {de(ref, 1)} kWh")
+                   vergleich=f"Rechenwert {de(ref, 1)} kWh · ≈ {euro(ww_strom_tag * p)} am Tag")
         B.kpi["warmwasser_tag"] = ww_tag
         if ww_tag > ref * 1.5 and ww_tag - ref > 2:
             gruende = []
@@ -437,6 +504,10 @@ def analysieren(D: Daten) -> Bereich:
                 "warmwasser_hoch", "hinweis", "Warmwasser braucht viel Energie",
                 f"Für Warmwasser gingen im Mittel {de(ww_tag, 1)} kWh Wärme am Tag drauf – rund {de(ww_tag / ref, 1)}-mal so viel "
                 f"wie der Rechenwert für {de(flaeche, 0)} m².",
+                kosten=f"≈ {euro(ww_strom_tag * 365 * p)} im Jahr fürs Warmwasser ({de(ww_strom_tag, 1)} kWh Strom am Tag) – beim "
+                f"Rechenwert wären es ≈ {euro(ref / cop_ww * faktor * 365 * p)}, also ≈ {euro((ww_tag - ref) / cop_ww * faktor * 365 * p)} "
+                f"mehr ({ct(p)}" + ("; Strom nach dem Zähler umgerechnet" if faktor != 1.0 else "") + ").",
+                kosten_kurz=kurz((ww_tag - ref) / cop_ww * faktor * 365 * p, "Jahr", vorzeichen=True),
                 warum="Mögliche Gründe: " + aufzaehlung(gruende) + "."
                 + (" Vorsicht: Die Wärmemengen schätzt die Steuerung – laut Plausibilitätsprüfung eher zu hoch, der echte Wert "
                    "kann deutlich niedriger sein." if "wp_strom" in D.meta.get("unsicher", ()) else ""),
@@ -447,34 +518,24 @@ def analysieren(D: Daten) -> Bereich:
             )
 
     # --- Jahresstrom je m² (Heizspiegel)
-    strom_ids = [D.c("wp_strom_messung")] if D.c("wp_strom_messung") else [x for x in (D.c("wp_strom_heizen"), D.c("wp_strom_ww")) if x]
     if strom_ids and flaeche > 20:
-        jahr_werte = [_summe(*(D.tag_summe(e, t) for e in strom_ids)) for t in (gestern - dt.timedelta(days=i) for i in range(365))]
-        vorhanden = [w for w in jahr_werte if w is not None]
-        quelle_text = ""
-        if len(vorhanden) >= 330:
-            strom_jahr = sum(vorhanden) * 365 / len(vorhanden)
-            quelle_text = "letzte 12 Monate"
-        else:
-            punkte_e = []
-            for t in tage60:
-                e = _summe(*(daten[t][k] for k in (("e_mess",) if D.c("wp_strom_messung") else ("e_h", "e_ww"))))
-                if e is not None and kd(t) is not None:
-                    punkte_e.append((kd(t), e))
-            reg = regression(punkte_e)
-            strom_jahr = (max(0.0, reg[0]) * 365 + reg[1] * gt_jahr) if reg and reg[1] > 0 and reg[2] >= 0.3 else None
-            quelle_text = "hochgerechnet über die Gradtage"
+        quelle_text = strom_quelle
         if strom_jahr:
             je_m2 = strom_jahr / flaeche
             kat = V.heizspiegel_kategorie(je_m2)
+            mittel_grenze = dict(V.HEIZSPIEGEL_WP)["mittel"]
             B.kennzahl("strom_m2", "WP-Strom je m² und Jahr", je_m2, "kWh", 0, symbol="mdi:home-lightning-bolt-outline",
-                       vergleich=f"{de(strom_jahr, 0)} kWh ({quelle_text}) · Heizspiegel: {kat}")
+                       vergleich=f"{de(strom_jahr, 0)} kWh ≈ {euro(strom_jahr * p)} ({quelle_text}) · Heizspiegel: {kat}")
             B.kpi["wp_strom_m2"] = je_m2
             B.neu(
                 "heizspiegel", "hinweis" if kat in ("erhöht", "zu hoch") else "info",
                 f"Heizkosten-Vergleich: {kat}",
                 f"Die Wärmepumpe braucht {quelle_text} {de(strom_jahr, 0)} kWh Strom, das sind {de(je_m2, 0)} kWh je m². "
                 "Im Heizspiegel gilt für Einfamilienhäuser mit Wärmepumpe: bis 20 niedrig, bis 36 mittel, bis 82 erhöht.",
+                kosten=f"≈ {euro(strom_jahr * p)} im Jahr für Heizung und Warmwasser ({de(strom_jahr, 0)} kWh × {ct(p)}), "
+                f"≈ {euro(strom_jahr * p / flaeche)} je m². An der Grenze zu „erhöht“ ({de(mittel_grenze, 0)} kWh/m²) wären es "
+                f"≈ {euro(mittel_grenze * flaeche * p)}.",
+                kosten_kurz=kurz(strom_jahr * p, "Jahr"),
                 warum="Der Heizspiegel vergleicht Abrechnungen vieler Häuser aller Baujahre (Heizung und Warmwasser zusammen)."
                 + (" Gerechnet mit dem Stromzähler der Wärmepumpe; solange Zähler und Steuerung nicht zusammenpassen (siehe dort), "
                    "ist die Einordnung vorläufig." if "wp_strom" in D.meta.get("unsicher", ()) else ""),
@@ -484,10 +545,20 @@ def analysieren(D: Daten) -> Bereich:
 
     if cop_saison is not None:
         lage = "über" if cop_saison > V.JAZ_LUFT_HEIZKOERPER + 0.2 else "unter" if cop_saison < V.JAZ_LUFT_HEIZKOERPER - 0.2 else "etwa beim"
+        waerme_jahr = ((heiz_jahr or 0.0) + (ww_tag or 0.0) * 365) * faktor
+        jaz_kosten, jaz_kurz = "", ""
+        if waerme_jahr > 0:
+            diff = waerme_jahr * p * (1 / V.JAZ_LUFT_HEIZKOERPER - 1 / cop_saison)
+            jaz_kosten = (f"1 kWh Wärme kostet euch ≈ {de(p / cop_saison * 100, 1)} ct, beim Durchschnitt (Arbeitszahl "
+                          f"{de(V.JAZ_LUFT_HEIZKOERPER, 1)}) ≈ {de(p / V.JAZ_LUFT_HEIZKOERPER * 100, 1)} ct – bei eurem Wärmebedarf "
+                          f"(≈ {de(waerme_jahr, 0)} kWh im Jahr) ≈ {euro(abs(diff))} {'weniger' if diff >= 0 else 'mehr'} im Jahr.")
+            jaz_kurz = kurz(-diff, "Jahr", vorzeichen=True)
         B.neu(
             "jaz_vergleich", "info", f"Arbeitszahl {lage} Durchschnitt",
             f"Seit 1. September Arbeitszahl {de(cop_saison, 2)} (Werte der Steuerung). Im Feldtest des Fraunhofer ISE erreichten "
             f"Luft/Wasser-Wärmepumpen mit Heizkörpern im Mittel {de(V.JAZ_LUFT_HEIZKOERPER, 1)}, alle Luft/Wasser-Anlagen {de(V.JAZ_LUFT_MITTEL, 1)}.",
+            kosten=jaz_kosten or "nicht berechenbar – der Wärmebedarf aufs Jahr fehlt.",
+            kosten_kurz=jaz_kurz,
             warum="Der Feldtest misst mit Wärmemengenzählern übers ganze Jahr; Winterwerte liegen naturgemäß darunter. "
             "Werte der Steuerung sind geschätzt."
             + (" Da Strom laut Steuerung und laut Zähler hier nicht zusammenpassen, ist dieser Vergleich nur grob."
@@ -502,6 +573,8 @@ def analysieren(D: Daten) -> Bereich:
         B.neu(
             "stoerung", "alarm", "Wärmepumpe meldet eine Störung",
             f"Fehlermeldung: {text}" if text and text.lower() not in ("no error", "kein fehler") else "Die Wärmepumpe meldet einen Fehler.",
+            kosten=f"{KEINE} – springt ein Heizstab ein, kostet jede kWh Wärme den vollen Strompreis ({ct(p)} statt "
+            f"≈ {de(p / max(cop7 or 3.5, 1.0) * 100, 0)} ct mit der Wärmepumpe).",
             tipp="Fehlercode im Display bzw. in der ISG-Weboberfläche ablesen, ggf. Fachbetrieb anrufen.",
             symbol="mdi:alert",
         )
@@ -513,6 +586,7 @@ def analysieren(D: Daten) -> Bereich:
         B.neu(
             "zaehlerspruenge", "info", "Zählerstände der Wärmepumpe springen",
             f"{sum(spruenge[e] for e in betroffen)} unplausible Sprünge in den Zählerständen ({aufzaehlung([D.name(e) for e in betroffen])}).",
+            kosten="keine – betrifft nur die Auswertung.",
             warum="Die Steuerung liefert manchmal kurz falsche Werte (z. B. 0). Solche Stunden werden in der Analyse ausgelassen.",
             symbol="mdi:chart-timeline-variant-shimmer",
         )

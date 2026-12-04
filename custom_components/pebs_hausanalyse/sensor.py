@@ -91,7 +91,7 @@ class StatusSensor(Basis):
                 "entity_id": "sensor.hausanalyse_heizkoerper_messung" if key == "messung" else f"sensor.hausanalyse_{key}",
             })
         wichtig = [
-            {k: b.get(k) for k in ("id", "bereich", "stufe", "titel", "symbol")}
+            {k: b.get(k) for k in ("id", "bereich", "stufe", "titel", "symbol", "kosten_kurz")}
             for b in (e.get("befunde") or []) if RANG.get(b.get("stufe"), 0) >= RANG["hinweis"]
         ][:8]
         return {

@@ -21,12 +21,22 @@ households, findings with reasons and tips, and a guided radiator measurement us
 | PV & Akku | Ist gegen Prognose, Wechselrichter untereinander, Fehlermeldungen, Eigenverbrauch, Autarkie, Akku-Zyklen, Akku-Wirkungsgrad, Akku nachts leer, Tipp an Sonnentagen (nur, wenn an ähnlich sonnigen Tagen zuletzt wirklich Strom übrig war) |
 | Wallbox & E-Auto | geladene Energie, Verbrauch je 100 km (winterbereinigt), Netzstrom fürs Auto obwohl PV übrig war, Ladegrenze 100 %, Akku-Gesundheit |
 | Haushaltsgeräte | Läufe von Waschmaschine, Trockner, Spülmaschine je Woche und kWh je Lauf gegen ähnliche Haushalte, Läufe ohne Sonnenstrom (nur, wenn der Überschuss sie gedeckt hätte), **Kühlschrank** (gegen effiziente Geräte, plötzlich mehr, Dauerlauf), weitere Geräte mit plötzlichem Mehrverbrauch |
-| Licht | Lampen, die sehr lange oder nachts brennen, mehr Licht als sonst, Licht bei Abwesenheit oder kräftiger Sonne |
+| Licht | Lampen, die sehr lange oder nachts brennen, mehr Licht als sonst, Licht bei Abwesenheit oder kräftiger Sonne – jeweils mit Kosten aus der Leistung jeder Lampe (gemessen z. B. per Powercalc, eingetragen oder geschätzt) |
 | Fenster | lange offen bei Kälte, gestern lange gekippt, Kontakte nicht erreichbar |
 | Messwerte | nicht verfügbare Sensoren, unbekannte Anwesenheit, Zähler mit Sprüngen |
 
-Jeder Befund hat **Stufe** (Info, Verbesserung, Prüfen, Störung), **Was ist**, **Warum**, **Tipp** und – bei Vergleichen –
-die **Quelle** des Vergleichswerts.
+Jeder Befund hat **Stufe** (Info, Verbesserung, Prüfen, Störung), **Was ist**, **Kosten** (was es kostet oder sparen
+würde, in € bzw. ct – bei Befunden ohne Geldwert steht „keine direkten“), **Warum**, **Tipp** und – bei Vergleichen –
+die **Quelle** des Vergleichswerts. Gerechnet wird mit dem eingestellten Strompreis; wo Sonnenstrom im Spiel ist, mit
+der entgangenen Einspeisevergütung.
+
+**Antworten:** Auf jeden Befund lässt sich antworten – „So gewollt“ (wird grün und zählt nicht mehr als Problem),
+„Geändert“ (12 Stunden ausgeblendet, danach mit „besteht weiterhin“ zurück, falls er noch besteht) oder nur eine Notiz,
+jeweils mit einem Grund als Text. Wer Komfort „AN“ oder ein hohes Ziel als gewollt markiert (Ventile offen, Regelung über
+die Heizkurve), bekommt dazu passende Empfehlungen.
+
+**Verlauf:** Alle Befunde werden mit allen Texten, Kosten und Antworten gespeichert (seit wann, bis wann) – auch die, die
+gerade nicht mehr angezeigt werden. In der Karte im Bereich „Verlauf“, nach Tagen sortiert.
 
 ## Vergleichswerte
 
@@ -60,7 +70,7 @@ die **Quelle** des Vergleichswerts.
    titel: Hausanalyse
    ```
 
-   Optional: `bereiche: [waermepumpe, heizung]`, `nur_auffaellig: true`, `messung: false`, `nur_messung: true` – alles auch im visuellen Editor.
+   Optional: `bereiche: [waermepumpe, heizung]`, `nur_auffaellig: true`, `verlauf: false`, `messung: false`, `nur_messung: true` – alles auch im visuellen Editor.
 
 ## Entitäten
 
@@ -75,7 +85,9 @@ die **Quelle** des Vergleichswerts.
 | `number.hausanalyse_messtemperatur` | Mess-Solltemperatur (Standard 24 °C): darauf stehen die Funk-Thermostate der gemessenen Heizkörper, damit die Ventile offen sind |
 
 Dienste: `pebs_hausanalyse.analysieren`, `pebs_hausanalyse.messung` (starten, weiter, neu_zuordnen, rundgang, beenden, abbrechen),
-`pebs_hausanalyse.befund_ausblenden` (z. B. 7 Tage), `pebs_hausanalyse.ergebnis` (liefert alles als Antwort).
+`pebs_hausanalyse.befund_ausblenden` (z. B. 7 Tage), `pebs_hausanalyse.befund_beantworten` (gewollt, geaendert, notiz,
+zuruecksetzen – mit Grund), `pebs_hausanalyse.verlauf` (gespeicherte Befunde der letzten Tage als Antwort),
+`pebs_hausanalyse.ergebnis` (liefert alles als Antwort).
 
 ## So arbeitet die Integration
 

@@ -33,4 +33,63 @@ befund_ausblenden:
           step: 1
           unit_of_measurement: Tage
 
+befund_beantworten:
+  fields:
+    befund_id:
+      required: true
+      example: heizung.komfort_an_climate.h3_wz2_esstisch_rechts
+      selector:
+        text:
+    antwort:
+      required: true
+      example: gewollt
+      selector:
+        select:
+          translation_key: antwort
+          options:
+            - gewollt
+            - geaendert
+            - notiz
+            - zuruecksetzen
+    notiz:
+      required: false
+      example: Ventile bewusst offen, Regelung über die Heizkurve
+      selector:
+        text:
+          multiline: true
+
 ergebnis:
+
+verlauf:
+  fields:
+    tage:
+      required: false
+      default: 14
+      selector:
+        number:
+          min: 1
+          max: 400
+          step: 1
+          unit_of_measurement: Tage
+    bereich:
+      required: false
+      example: licht
+      selector:
+        select:
+          translation_key: bereich
+          options:
+            - waermepumpe
+            - heizung
+            - strom
+            - pv
+            - mobilitaet
+            - geraete
+            - licht
+            - fenster
+            - messwerte
+            - messung
+    nur_beendet:
+      required: false
+      default: false
+      selector:
+        boolean:

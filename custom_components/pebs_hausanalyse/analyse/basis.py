@@ -176,6 +176,12 @@ Punkt = tuple[dt.datetime, str, dict[str, Any] | None]
 
 @dataclass
 class Befund:
+    """Ein Befund: Was ist los (text), was kostet es (kosten), warum, was tun (tipp).
+
+    ``kosten`` ist der ganze Satz zu den Kosten, ``kosten_kurz`` der Betrag für die Titelzeile (z. B. „≈ 29 €/Jahr“).
+    ``antwort`` ist die Antwort des Nutzers darauf (gewollt, geändert, Notiz) – gesetzt vom Motor.
+    """
+
     id: str
     bereich: str
     stufe: str
@@ -186,6 +192,9 @@ class Befund:
     quelle: str = ""
     werte: dict[str, Any] = field(default_factory=dict)
     symbol: str = ""
+    kosten: str = ""
+    kosten_kurz: str = ""
+    antwort: dict[str, Any] | None = None
 
     def als_dict(self) -> dict[str, Any]:
         return {
@@ -194,11 +203,14 @@ class Befund:
             "stufe": self.stufe,
             "titel": self.titel,
             "text": self.text,
+            "kosten": self.kosten,
+            "kosten_kurz": self.kosten_kurz,
             "warum": self.warum,
             "tipp": self.tipp,
             "quelle": self.quelle,
             "werte": self.werte,
             "symbol": self.symbol,
+            "antwort": self.antwort,
         }
 
 
@@ -285,6 +297,7 @@ class Daten:
     bereiche: dict[str, str] = field(default_factory=dict)  # entity_id → Bereich (Raum)
     etagen: dict[str, int] = field(default_factory=dict)  # Bereich → Etage (-1 Keller, 0 EG …)
     geschwister: dict[str, dict[str, str]] = field(default_factory=dict)  # Thermostat → {"temp", "komfort", …}
+    lampen: dict[str, dict[str, str]] = field(default_factory=dict)  # Lampe → {"leistung", "energie"} am selben Gerät
     messung: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)  # z. B. Zählersprünge je Entität
     _index: dict[tuple[int, str], list[dt.datetime]] = field(default_factory=dict, repr=False, compare=False)

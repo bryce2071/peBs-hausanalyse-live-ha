@@ -2,13 +2,14 @@
  * peBs Hausanalyse Live – Karte „hausanalyse-karte“
  *
  * Zeigt den Gesamtstatus, je Bereich (Wärmepumpe, Räume, Strom, PV, Wallbox, Geräte, Licht, Fenster, Messwerte) eine
- * aufklappbare Zeile mit Kennzahlen und Befunden (Was ist los – warum – was tun) und die geführte Heizkörper-Messung
- * mit Anleitung, Fortschritt, Knöpfen und Ergebnissen.
+ * aufklappbare Zeile mit Kennzahlen und Befunden (Was ist los – was kostet es – warum – was tun), den Verlauf aller
+ * Befunde der letzten Tage und die geführte Heizkörper-Messung mit Anleitung, Fortschritt, Knöpfen und Ergebnissen.
  *
  *   type: custom:hausanalyse-karte
  *   titel: Hausanalyse             # optional
  *   bereiche: [waermepumpe, heizung]   # optional, sonst alle
  *   nur_auffaellig: false          # nur Bereiche mit Hinweis/Warnung/Störung zeigen
+ *   verlauf: true                  # Verlauf der Befunde anzeigen (Standard: ja)
  *   messung: true                  # Heizkörper-Messung anzeigen (Standard: ja)
  *   nur_messung: false             # nur die Heizkörper-Messung zeigen
  *
@@ -16,7 +17,7 @@
  */
 
 (() => {
-  const VERSION = "1.2.1";
+  const VERSION = "1.3.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -63,6 +64,54 @@
     const d = new Date(iso || "");
     if (Number.isNaN(d.getTime())) return "";
     return d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  };
+
+  const datum = (iso) => {
+    const d = new Date(iso || "");
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const tagSchluessel = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const tagKurz = (d) => d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+  const uhr = (d) => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  const VERLAUF_TAGE = [14, 30, 90, 400];
+
+  /** Verlauf nach dem Tag des Beginns gruppieren, neueste zuerst: „Heute“, „Gestern“, „Mi., 02.12.“ … */
+  const verlaufGruppen = (eintraege, jetzt = new Date(), nurBeendet = false) => {
+    const heute = tagSchluessel(jetzt);
+    const gestern = tagSchluessel(new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate() - 1));
+    const gruppen = new Map();
+    for (const e of eintraege || []) {
+      if (nurBeendet && !e.bis) continue;
+      const d = datum(e.seit);
+      if (!d) continue;
+      const k = tagSchluessel(d);
+      if (!gruppen.has(k)) {
+        const titel = k === heute ? "Heute" : k === gestern ? "Gestern"
+          : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
+        gruppen.set(k, { tag: k, titel, eintraege: [] });
+      }
+      gruppen.get(k).eintraege.push(e);
+    }
+    return [...gruppen.values()].sort((a, b) => (a.tag < b.tag ? 1 : a.tag > b.tag ? -1 : 0));
+  };
+
+  /** Die Antwort des Nutzers auf einen Befund als Absatz (leer ohne Antwort). */
+  const antwortText = (a) => {
+    if (!a || !a.art) return "";
+    const wort = { gewollt: "So gewollt", geaendert: "Als geändert gemeldet", notiz: "Notiz" }[a.art] || a.art;
+    const d = datum(a.zeit);
+    return `<p><span class="lbl">Deine Antwort: </span>${esc(wort)}${a.notiz ? ` – „${esc(a.notiz)}“` : ""}`
+      + `${d ? ` (${esc(tagKurz(d))} ${esc(uhr(d))})` : ""}${a.besteht ? " – <b>besteht aber weiterhin.</b>" : ""}</p>`;
+  };
+
+  /** Von wann bis wann ein Befund bestand: „04.12. 08:04 – 13:04 · danach nicht mehr festgestellt“. */
+  const zeitraumText = (e) => {
+    const s = datum(e.seit);
+    const b = datum(e.bis);
+    if (!s) return "";
+    if (!b) return `seit ${tagKurz(s)} ${uhr(s)} · besteht noch`;
+    const bis = tagSchluessel(s) === tagSchluessel(b) ? uhr(b) : `${tagKurz(b)} ${uhr(b)}`;
+    return `${tagKurz(s)} ${uhr(s)} – ${bis} · ${e.ende === "neu" ? "danach neuer Stand" : "danach nicht mehr festgestellt"}`;
   };
 
   /** Bereiche in Anzeige-Reihenfolge: auffällige zuerst, innerhalb gleicher Stufe wie geliefert. */
@@ -151,6 +200,23 @@
     .befund .koerper { padding: 2px 0 6px 28px; font-size: 0.92em; line-height: 1.4; }
     .befund .koerper p { margin: 4px 0; }
     .befund .koerper .lbl { font-weight: 600; }
+    details.befund > summary .euro { font-size: 0.8em; color: var(--secondary-text-color); white-space: nowrap; padding-top: 2px; }
+    .befund .wann { display: block; font-size: 0.78em; color: var(--secondary-text-color); }
+    .verlauf .tag { font-weight: 600; font-size: 0.85em; margin: 12px 0 2px; color: var(--secondary-text-color); }
+    .filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+    .filter button { display: flex; align-items: center; border: 1px solid var(--divider-color); border-radius: 14px; background: none;
+      color: var(--primary-text-color); padding: 3px 10px; cursor: pointer; font: inherit; font-size: 0.85em; }
+    .filter button.an { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+    .filter button ha-icon { --mdc-icon-size: 16px; }
+    .marke { font-size: 0.75em; padding: 1px 7px; border-radius: 10px; color: #fff; background: var(--success-color, #43a047);
+      white-space: nowrap; align-self: center; }
+    .antwort { margin: 8px 0 4px; }
+    .antwort textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.92em; padding: 6px 8px; border-radius: 8px;
+      border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); color: var(--primary-text-color);
+      resize: vertical; }
+    .knoepfe.klein { margin: 6px 0 4px; gap: 6px; }
+    .knoepfe.klein button { padding: 3px 10px; font-size: 0.85em; }
+    .knoepfe.klein button ha-icon { --mdc-icon-size: 16px; }
     .befund .quelle { color: var(--secondary-text-color); font-size: 0.8em; }
     .befund .aus { color: var(--secondary-text-color); font-size: 0.8em; cursor: pointer; text-decoration: underline; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88em; margin: 4px 0 8px; }
@@ -181,6 +247,18 @@
       this._offen = new Map();
       this._schluessel = "";
       this._laedt = false;
+      this._verlauf = null;
+      this._verlaufLaedt = false;
+      this._verlaufFehler = "";
+      this._nurBeendet = false;
+      this._entwuerfe = new Map();
+      this._spaeter = false;
+    }
+
+    /** Wird gerade in ein Notizfeld getippt? Dann nicht neu zeichnen (sonst ginge der Text verloren). */
+    _tippt() {
+      const aktiv = this.shadowRoot && this.shadowRoot.activeElement;
+      return !!aktiv && aktiv.tagName === "TEXTAREA";
     }
 
     static getStubConfig() {
@@ -192,7 +270,7 @@
     }
 
     setConfig(config) {
-      this._cfg = { messung: true, ...(config || {}) };
+      this._cfg = { messung: true, verlauf: true, ...(config || {}) };
       this._schluessel = "";
       if (this._hass) this._zeichnen();
     }
@@ -211,7 +289,15 @@
       const schluessel = teile.map((e) => (hass.states[e] ? hass.states[e].last_updated : "-")).join("|");
       if (schluessel !== this._schluessel) {
         this._schluessel = schluessel;
+        if (this._tippt()) {
+          this._spaeter = true;
+          return;
+        }
         this._zeichnen();
+        // offener Verlauf: nach neuen Analysen nachladen (höchstens alle 10 Minuten)
+        if (this._verlauf && this._istOffen("verlauf", false) && Date.now() - this._verlauf.geladen > 10 * 60 * 1000) {
+          this._verlaufLaden(this._verlauf.tage);
+        }
       }
     }
 
@@ -221,6 +307,24 @@
 
     _istOffen(k, standard) {
       return this._offen.has(k) ? this._offen.get(k) : standard;
+    }
+
+    async _verlaufLaden(tage) {
+      if (this._verlaufLaedt || !this._hass) return;
+      this._verlaufLaedt = true;
+      this._verlaufFehler = "";
+      this._zeichnen();
+      try {
+        const antwort = await this._hass.callWS({
+          type: "call_service", domain: DOMAIN, service: "verlauf", service_data: { tage }, return_response: true,
+        });
+        const r = (antwort && antwort.response) || {};
+        this._verlauf = { tage, eintraege: r.eintraege || [], gespeichert: r.gespeichert || 0, aeltester: r.aeltester, geladen: Date.now() };
+      } catch (err) {
+        this._verlaufFehler = err && err.message ? err.message : String(err);
+      }
+      this._verlaufLaedt = false;
+      this._zeichnen();
     }
 
     async _dienst(name, daten) {
@@ -254,6 +358,7 @@
         const bereiche = ordnen(a.bereiche, cfg.bereiche, cfg.nur_auffaellig);
         if (!bereiche.length && cfg.nur_auffaellig) html += `<div class="leer">Nichts Auffälliges.</div>`;
         for (const b of bereiche) html += this._bereichHtml(b);
+        if (cfg.verlauf !== false) html += this._verlaufHtml(a.bereiche);
       }
       const zeigeMessung = cfg.nur_messung || (cfg.messung !== false && !(Array.isArray(cfg.bereiche) && cfg.bereiche.length && !cfg.bereiche.includes("messung")));
       if (zeigeMessung) html += this._messungHtml();
@@ -309,19 +414,78 @@
       return html;
     }
 
+    /** Inhalt eines Befunds: Was ist los – was kostet es – warum – was tun – Vergleichswert – deine Antwort. */
+    _befundKoerper(f) {
+      let html = `<p>${esc(f.text)}</p>`;
+      if (f.kosten) html += `<p><span class="lbl">Kosten: </span>${esc(f.kosten)}</p>`;
+      if (f.warum) html += `<p><span class="lbl">Warum: </span>${esc(f.warum)}</p>`;
+      if (f.tipp) html += `<p><span class="lbl">Tipp: </span>${esc(f.tipp)}</p>`;
+      if (f.quelle) html += `<p class="quelle">Vergleichswert: ${esc(f.quelle)}</p>`;
+      html += antwortText(f.antwort);
+      return html;
+    }
+
     _befundHtml(f) {
       const k = `f|${f.id}`;
       const offen = this._istOffen(k, false);
       const farbe = FARBE[f.stufe] || FARBE.info;
-      let html = `<details class="befund"${offen ? " open" : ""} data-k="${esc(k)}"><summary>`
+      const a = f.antwort || null;
+      const entwurf = this._entwuerfe.has(f.id) ? this._entwuerfe.get(f.id) : ((a && a.notiz) || "");
+      const knopf = (wert, icon, text) =>
+        `<button data-aktion="antwort" data-id="${esc(f.id)}" data-wert="${wert}"><ha-icon icon="${icon}"></ha-icon>${text}</button>`;
+      return `<details class="befund"${offen ? " open" : ""} data-k="${esc(k)}"><summary>`
         + `<ha-icon icon="${esc(f.symbol || "mdi:information-outline")}" style="color:${farbe}"></ha-icon>`
-        + `<span class="t">${esc(f.titel)}</span></summary><div class="koerper">`
-        + `<p>${esc(f.text)}</p>`;
-      if (f.warum) html += `<p><span class="lbl">Warum: </span>${esc(f.warum)}</p>`;
-      if (f.tipp) html += `<p><span class="lbl">Tipp: </span>${esc(f.tipp)}</p>`;
-      if (f.quelle) html += `<p class="quelle">Vergleichswert: ${esc(f.quelle)}</p>`;
-      html += `<span class="aus" data-aktion="ausblenden" data-id="${esc(f.id)}">7 Tage ausblenden</span></div></details>`;
-      return html;
+        + `<span class="t">${esc(f.titel)}</span>`
+        + (a && a.art === "gewollt" ? `<span class="marke">gewollt</span>` : "")
+        + (f.kosten_kurz ? `<span class="euro">${esc(f.kosten_kurz)}</span>` : "")
+        + `</summary><div class="koerper">${this._befundKoerper(f)}`
+        + `<div class="antwort"><textarea rows="2" data-entwurf="${esc(f.id)}" `
+        + `placeholder="Grund oder Notiz (optional) – z. B. warum es so gewollt ist oder was du geändert hast">${esc(entwurf)}</textarea>`
+        + `<div class="knoepfe klein">`
+        + knopf("gewollt", "mdi:check", "So gewollt")
+        + knopf("geaendert", "mdi:wrench-check-outline", "Geändert")
+        + knopf("notiz", "mdi:note-edit-outline", "Nur Notiz speichern")
+        + (a ? knopf("zuruecksetzen", "mdi:undo", "Antwort zurücknehmen") : "")
+        + `</div></div>`
+        + `<span class="aus" data-aktion="ausblenden" data-id="${esc(f.id)}">7 Tage ausblenden</span></div></details>`;
+    }
+
+    _verlaufHtml(bereiche) {
+      const offen = this._istOffen("verlauf", false);
+      const v = this._verlauf;
+      const namen = Object.fromEntries((bereiche || []).map((b) => [b.key, b.name]));
+      let html = `<details class="bereich verlauf"${offen ? " open" : ""} data-k="verlauf"><summary>`
+        + `<ha-icon icon="mdi:history" style="color:var(--primary-color)"></ha-icon>`
+        + `<span class="mitte"><span class="name">Verlauf</span><span class="unter">${esc(v
+          ? `${v.eintraege.length} Befunde in den letzten ${v.tage} Tagen – auch die nicht mehr angezeigten`
+          : "alle Befunde der letzten Tage mit allen Texten – auch die nicht mehr angezeigten")}</span></span>`
+        + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
+      if (this._verlaufFehler) html += `<div class="leer">Verlauf nicht abrufbar: ${esc(this._verlaufFehler)}</div>`;
+      if (!v) return `${html}<div class="leer">${this._verlaufLaedt ? "Lädt …" : ""}</div></div></details>`;
+      html += `<div class="filter">`
+        + `<button class="${this._nurBeendet ? "" : "an"}" data-aktion="verlauf_filter" data-wert="alle">Alle</button>`
+        + `<button class="${this._nurBeendet ? "an" : ""}" data-aktion="verlauf_filter" data-wert="beendet">Nur nicht mehr angezeigte</button>`
+        + `<button data-aktion="verlauf_laden" data-wert="${v.tage}" title="Neu laden"><ha-icon icon="mdi:refresh"></ha-icon></button></div>`;
+      const gruppen = verlaufGruppen(v.eintraege, new Date(), this._nurBeendet);
+      if (!gruppen.length) html += `<div class="leer">Keine Befunde in diesem Zeitraum.</div>`;
+      for (const g of gruppen) {
+        html += `<div class="tag">${esc(g.titel)}</div>`;
+        for (const e of g.eintraege) {
+          const k = `v|${e.id}`;
+          const farbe = FARBE[e.stufe] || FARBE.info;
+          html += `<details class="befund"${this._istOffen(k, false) ? " open" : ""} data-k="${esc(k)}"><summary>`
+            + `<ha-icon icon="${esc(e.symbol || "mdi:information-outline")}" style="color:${farbe}"></ha-icon>`
+            + `<span class="t">${esc(e.titel)}<span class="wann">${esc(zeitraumText(e))}</span></span>`
+            + (e.kosten_kurz ? `<span class="euro">${esc(e.kosten_kurz)}</span>` : "")
+            + `</summary><div class="koerper">${this._befundKoerper(e)}`
+            + `<p class="quelle">Bereich: ${esc(namen[e.bereich] || e.bereich || "")}</p></div></details>`;
+        }
+      }
+      const mehr = VERLAUF_TAGE.find((t) => t > v.tage);
+      html += `<div class="knoepfe">${mehr ? `<button data-aktion="verlauf_laden" data-wert="${mehr}">Ältere laden (${mehr} Tage)</button>` : ""}</div>`;
+      html += `<div class="quelle">Gespeichert sind ${esc(v.gespeichert)} Einträge${v.aeltester ? ` seit ${esc(tagKurz(new Date(v.aeltester)))}` : ""}`
+        + ` – ${this._verlaufLaedt ? "lädt …" : `Stand ${esc(uhr(new Date(v.geladen)))}`}.</div>`;
+      return `${html}</div></details>`;
     }
 
     _messungHtml() {
@@ -380,8 +544,23 @@
 
     async _verbinden() {
       const root = this.shadowRoot;
+      root.querySelectorAll("textarea[data-entwurf]").forEach((t) => {
+        t.addEventListener("input", () => this._entwuerfe.set(t.dataset.entwurf, t.value));
+        t.addEventListener("blur", () => {
+          // erst nach einem Klick auf „So gewollt“ & Co. neu zeichnen, sonst ginge der Klick ins Leere
+          setTimeout(() => {
+            if (this._spaeter && !this._tippt()) {
+              this._spaeter = false;
+              this._zeichnen();
+            }
+          }, 400);
+        });
+      });
       root.querySelectorAll("details[data-k]").forEach((d) => {
-        d.addEventListener("toggle", () => this._offen.set(d.dataset.k, d.open));
+        d.addEventListener("toggle", () => {
+          this._offen.set(d.dataset.k, d.open);
+          if (d.dataset.k === "verlauf" && d.open && !this._verlauf) this._verlaufLaden(VERLAUF_TAGE[0]);
+        });
       });
       root.querySelectorAll("[data-aktion]").forEach((el) => {
         el.addEventListener("click", async (ev) => {
@@ -396,6 +575,18 @@
             el.classList.remove("dreht");
           } else if (aktion === "ausblenden") {
             await this._dienst("befund_ausblenden", { befund_id: el.dataset.id, tage: 7 });
+          } else if (aktion === "antwort") {
+            const feld = el.closest(".antwort") && el.closest(".antwort").querySelector("textarea");
+            const notiz = feld ? feld.value : this._entwuerfe.get(el.dataset.id) || "";
+            el.disabled = true;
+            await this._dienst("befund_beantworten", { befund_id: el.dataset.id, antwort: el.dataset.wert, notiz });
+            this._entwuerfe.delete(el.dataset.id);
+            el.disabled = false;
+          } else if (aktion === "verlauf_laden") {
+            await this._verlaufLaden(Number(el.dataset.wert) || VERLAUF_TAGE[0]);
+          } else if (aktion === "verlauf_filter") {
+            this._nurBeendet = el.dataset.wert === "beendet";
+            this._zeichnen();
           } else if (aktion === "messung") {
             const wert = el.dataset.wert;
             // eslint-disable-next-line no-alert
@@ -444,6 +635,7 @@
           titel: "Titel",
           bereiche: "Nur diese Bereiche (leer = alle)",
           nur_auffaellig: "Nur Bereiche mit Hinweisen zeigen",
+          verlauf: "Verlauf der Befunde anzeigen",
           messung: "Heizkörper-Messung anzeigen",
           nur_messung: "Nur die Heizkörper-Messung zeigen",
         })[s.name] || s.name;
@@ -476,6 +668,7 @@
           },
         },
         { name: "nur_auffaellig", selector: { boolean: {} } },
+        { name: "verlauf", selector: { boolean: {} } },
         { name: "messung", selector: { boolean: {} } },
         { name: "nur_messung", selector: { boolean: {} } },
       ];
@@ -491,11 +684,11 @@
     window.customCards.push({
       type: TYP,
       name: "peBs Hausanalyse",
-      description: "Status, Befunde mit Begründung und Tipp, Kennzahlen und die geführte Heizkörper-Messung der peBs Hausanalyse Live.",
+      description: "Status, Befunde mit Kosten, Begründung und Tipp, Kennzahlen, Verlauf und die geführte Heizkörper-Messung der peBs Hausanalyse Live.",
       preview: false,
       documentationURL: "https://github.com/bryce2071/peBs-hausanalyse-live-ha",
     });
   }
-  globalThis.hausanalyseKarte = { ordnen, miniMarkdown, esc, RANG };
+  globalThis.hausanalyseKarte = { ordnen, miniMarkdown, esc, RANG, verlaufGruppen, zeitraumText, antwortText, HausanalyseKarte };
   console.info(`%c HAUSANALYSE-KARTE %c ${VERSION} `, "color:#fff;background:#43a047", "color:#43a047");
 })();

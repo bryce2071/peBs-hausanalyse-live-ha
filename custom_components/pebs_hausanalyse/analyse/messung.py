@@ -31,6 +31,8 @@ from typing import Any
 from .basis import Bereich, Daten, aufzaehlung, de, mittel, prozent, wert_um, zahl
 
 KEY = "messung"
+# Ergebnisse der Messung betreffen die Wärmeverteilung, nicht direkt die Kosten
+KOSTEN_MESSUNG = "keine direkten – es geht um die Verteilung der Wärme; Entlüften und Voreinstellung kosten meist nichts."
 ZUSTAND_VERSION = 2
 MIN_STUNDEN = 12.0  # je Abschnitt
 MIN_HEIZSTUNDEN = 4.0  # davon mit warmem Heizkreis
@@ -1327,25 +1329,26 @@ def bereich(D: Daten) -> Bereich:
     if phase == "warten" and runde:
         ab = runde["abschnitte"][runde["abschnitt"]]
         B.neu("warten", "hinweis", "Heizkörper-Messung wartet auf dich", re.sub(r"\*\*", "", ab.get("aufgabe") or ""),
+              kosten="keine – nur ein Arbeitsschritt der Messung.",
               tipp="Danach im Bereich Heizkörper-Messung „Erledigt“ tippen.", symbol="mdi:hand-back-right-outline")
     if phase in ("zuordnung", "bereit") and runde:
         B.neu("zuordnung", "info", "Heizkörper-Messung: Fühler anbringen",
               f"{runde['titel']}: {len(runde['positionen'])} Messstellen – Anleitung im Bereich Heizkörper-Messung.",
-              symbol="mdi:thermometer-probe")
+              kosten="keine – nur ein Arbeitsschritt der Messung.", symbol="mdi:thermometer-probe")
     if phase == "zwischenergebnis" and runde:
         fazit = (runde.get("ergebnis") or {}).get("fazit") or {}
         B.neu("zwischenergebnis", "hinweis" if fazit.get("stufe") in (None, "ok", "info") else fazit["stufe"],
-              f"{runde['titel']}: {fazit.get('titel', 'fertig')}", fazit.get("text", ""),
+              f"{runde['titel']}: {fazit.get('titel', 'fertig')}", fazit.get("text", ""), kosten=KOSTEN_MESSUNG,
               tipp="Ergebnis und „Was tun“ im Bereich Heizkörper-Messung – dort geht es auch mit dem Rundgang weiter.",
               symbol="mdi:clipboard-check-outline")
     if phase == "fertig":
         ges = z.get("zusammenfassung") or gesamturteil(z)
         for i, fz in enumerate(ges.get("fazits", [])):
             if fz.get("stufe") in ("hinweis", "warnung"):
-                B.neu(f"fazit_{i}", fz["stufe"], fz.get("titel", ""), fz.get("text", ""), warum=fz.get("warum", ""),
+                B.neu(f"fazit_{i}", fz["stufe"], fz.get("titel", ""), fz.get("text", ""), warum=fz.get("warum", ""), kosten=KOSTEN_MESSUNG,
                       tipp=" ".join(fz.get("was_tun") or []), symbol="mdi:clipboard-check-outline")
         for zl in ges.get("heizkoerper", []):
             if zl.get("stufe") in ("hinweis", "warnung") and zl.get("heizkoerper") != "Fazit":
-                B.neu(f"hk_{zl['heizkoerper']}", zl["stufe"], f"{zl['heizkoerper']}: {zl['titel']}", zl["text"],
+                B.neu(f"hk_{zl['heizkoerper']}", zl["stufe"], f"{zl['heizkoerper']}: {zl['titel']}", zl["text"], kosten=KOSTEN_MESSUNG,
                       tipp=zl.get("empfehlung", ""), symbol="mdi:radiator")
     return B

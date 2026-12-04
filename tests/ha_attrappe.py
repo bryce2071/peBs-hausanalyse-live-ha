@@ -298,6 +298,9 @@ class Store:
     def async_delay_save(self, liefern: Callable[[], Any], verzoegerung: float = 0) -> None:
         Store.gespeichert[self.schluessel] = liefern()
 
+    async def async_save(self, daten: Any) -> None:
+        Store.gespeichert[self.schluessel] = daten
+
 
 class SensorEntity:
     hass: Any = None

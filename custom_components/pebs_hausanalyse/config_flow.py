@@ -36,7 +36,7 @@ def _selektor(f: Feld) -> Any:
     if f.art == "bool":
         return selector.BooleanSelector()
     if f.art == "text":
-        return selector.TextSelector(selector.TextSelectorConfig(multiline=f.key == "heizkoerper_ohne"))
+        return selector.TextSelector(selector.TextSelectorConfig(multiline=f.key in ("heizkoerper_ohne", "lampen_watt")))
     if f.art == "entitaeten":
         return selector.EntitySelector(selector.EntitySelectorConfig(domain=list(f.domain), multiple=True))
     return selector.EntitySelector(selector.EntitySelectorConfig(domain=list(f.domain)))

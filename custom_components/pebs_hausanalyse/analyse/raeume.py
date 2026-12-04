@@ -18,6 +18,7 @@ from .basis import (
     zahl,
 )
 from .energie import pv_jetzt_kw, pv_spitze_kw
+from .kosten import KEINE, ct, euro, kurz, strompreis
 
 KEY = "heizung"
 AN_WERT = 127.0  # FRITZ!-Thermostate melden „AN“ (Ventil ganz offen) als 127 °C, „AUS“ als 126,5 °C
@@ -119,6 +120,21 @@ def analysieren(D: Daten) -> Bereich:
     abweichungen_72: list[tuple[str, float, float]] = []  # (Raum, Ø Abweichung, kalte Stunden)
     zu_kalt_jetzt = 0
 
+    # Kosten: Heizstrom im Jahr (aus dem Bereich Wärmepumpe), aufgeteilt nach der Zahl der Heizkörper je Raum
+    p = strompreis(D)
+    heizstrom_jahr = (D.meta.get("wp") or {}).get("heizstrom_jahr")
+    anzahl_hk = len(D.liste("thermostate")) + sum(1 for h in messung.heizkoerper_ohne(D) if not h.get("aus"))
+
+    def je_grad(r: dict[str, Any]) -> float | None:
+        """Was ein Grad mehr in diesem Raum grob im Jahr kostet: 6 % auf seinen Anteil am Heizstrom."""
+        if not heizstrom_jahr or not anzahl_hk:
+            return None
+        return heizstrom_jahr * len(r["thermostate"]) / anzahl_hk * V.PROZENT_JE_GRAD / 100 * p
+
+    def grundlage_raum(r: dict[str, Any]) -> str:
+        return (f"{V.PROZENT_JE_GRAD} % je Grad auf den Anteil des Raums – {len(r['thermostate'])} von {anzahl_hk} Heizkörpern – "
+                f"an ≈ {euro((heizstrom_jahr or 0) * p)} Heizstrom im Jahr")
+
     for r in liste:
         name = r["name"]
         ist, geschaetzt = raum_ist(D, r)
@@ -215,6 +231,7 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     f"kalt_{name}", stufe, f"{name} ist zu kalt",
                     f"{de(ist)} °C statt {de(soll)} °C ({de(diff, 1)} K).",
+                    kosten="keine Mehrkosten – ein kühlerer Raum braucht eher weniger Heizenergie.",
                     warum=("Mögliche Gründe: " + "; ".join(gruende) + ".") if gruende else
                     "Kein offensichtlicher Grund: Fenster zu, Wärmepumpe heizt. Vermutlich reicht der Heizkörper bei dieser Vorlauftemperatur nicht.",
                     tipp="Bleibt der Raum öfter zu kalt, zeigt die Heizkörper-Messung, ob es am Heizkörper oder an der Heizkurve liegt.",
@@ -242,9 +259,13 @@ def analysieren(D: Daten) -> Bereich:
                     gruende.append("Kochen und Backen heizen mit")
                 if not gruende:
                     gruende.append("Wärme aus Nachbarräumen, Sonne durchs Fenster oder viele Personen im Raum")
+                k_grad = je_grad(r)
                 B.neu(
                     f"warm_{name}", stufe, f"{name} ist wärmer als eingestellt",
                     f"{de(ist)} °C statt {de(soll)} °C (+{de(diff, 1)} K).",
+                    kosten=(f"bleibt es so, grob ≈ {euro(k_grad * diff)} im Jahr ({grundlage_raum(r)})." if k_grad is not None
+                            else f"bleibt es so, rund {de(V.PROZENT_JE_GRAD * diff, 0)} % mehr Heizenergie für den Raum (ohne Heizstrom nicht in € rechenbar)."),
+                    kosten_kurz=kurz(k_grad * diff, "Jahr") if k_grad is not None else "",
                     warum="Mögliche Gründe: " + "; ".join(gruende) + ".",
                     tipp=f"Dauerhaft zu warm kostet Energie: ein Grad weniger spart rund {V.PROZENT_JE_GRAD} % Heizenergie.",
                     quelle=V.PROZENT_JE_GRAD_QUELLE,
@@ -259,9 +280,15 @@ def analysieren(D: Daten) -> Bereich:
                     if hk_delta is not None and hk_delta <= 1.0:
                         erreicht += (" Auffällig: Das Thermostat am Heizkörper misst kaum mehr als der Raum – "
                                      "das warme Wasser scheint dort nicht richtig anzukommen (die Heizkörper-Messung klärt das).")
+                k_grad = je_grad(r)
+                ueber = soll - 21.0
                 B.neu(
                     f"ziel_hoch_{name}", "hinweis", f"{name}: Ziel {de(soll)} °C – gewollt?",
                     f"Für {name} ist {de(soll)} °C eingestellt.{erreicht}",
+                    kosten=(f"wird es erreicht, grob ≈ {euro(k_grad * ueber)} im Jahr mehr als bei 21 °C ({grundlage_raum(r)})"
+                            + (" – solange es nicht erreicht wird, weniger." if diff <= -1.0 else ".")) if k_grad is not None
+                    else f"wird es erreicht, rund {de(V.PROZENT_JE_GRAD * ueber, 0)} % mehr Heizenergie für den Raum als bei 21 °C.",
+                    kosten_kurz=f"bis {kurz(k_grad * ueber, 'Jahr', ca=False)}" if k_grad is not None else "",
                     warum=f"Jedes Grad mehr kostet rund {V.PROZENT_JE_GRAD} % mehr Heizenergie. Mit Heizkörpern und niedriger Vorlauftemperatur "
                     "wird so ein hohes Ziel oft gar nicht erreicht – der Heizkörper läuft dann dauernd voll.",
                     tipp="Wenn es nicht bewusst so gewollt ist: Ziel auf 20–22 °C stellen.",
@@ -273,15 +300,18 @@ def analysieren(D: Daten) -> Bereich:
         for t in trv_daten:
             if not t["verfuegbar"]:
                 B.neu(f"offline_{t['entity_id']}", "warnung", f"{t['name']} nicht erreichbar",
-                      f"Das Thermostat {t['name']} meldet sich nicht.",
+                      f"Das Thermostat {t['name']} meldet sich nicht.", kosten=f"{KEINE}.",
                       tipp="Batterien prüfen; Abstand zur FRITZ!Box/zum Repeater.", symbol="mdi:lan-disconnect")
             if t["batterie"] is not None and t["batterie"] <= 20:
                 B.neu(f"batterie_{t['entity_id']}", "hinweis", f"{t['name']}: Batterie {de(t['batterie'], 0)} %",
-                      "Die Batterien sind bald leer.", tipp="Zwei AA-Batterien bereitlegen.", symbol="mdi:battery-low")
+                      "Die Batterien sind bald leer.", kosten="nur zwei AA-Batterien.", tipp="Zwei AA-Batterien bereitlegen.",
+                      symbol="mdi:battery-low")
             if t["komfort_an"]:
                 B.neu(
                     f"komfort_an_{t['entity_id']}", "info", f"{t['name']}: Komfort-Temperatur steht auf „AN“",
                     "In der FRITZ!Box ist als Komfort-Temperatur „AN“ (Ventil ganz offen) eingetragen.",
+                    kosten="keine, solange der Raum dadurch nicht zu warm wird" + (
+                        f"; jedes Grad zu warm kostet grob ≈ {euro(je_grad(r))} im Jahr." if je_grad(r) is not None else "."),
                     warum="Schaltet ein Wochenplan der FRITZ!Box auf Komfort oder drückt jemand am Thermostat auf Komfort, heizt der Heizkörper "
                     "ungeregelt voll. Wenn ein anderer Regler (z. B. Thermosmart) die Temperatur vorgibt, kann das so gewollt sein.",
                     tipp="Falls nicht gewollt: in der FRITZ!Box unter Smart Home → Thermostat → Komforttemperatur einen Wert wie 21 °C eintragen.",
@@ -289,11 +319,12 @@ def analysieren(D: Daten) -> Bereich:
                 )
         if r["regler"] and D.attr(r["regler"], "heating_failure") is True:
             B.neu(f"heizfehler_{name}", "warnung", f"{name}: Regler meldet Heizproblem",
-                  "Der Raumregler meldet, dass der Raum trotz Heizen nicht warm wird.", symbol="mdi:radiator-off")
+                  "Der Raumregler meldet, dass der Raum trotz Heizen nicht warm wird.", kosten=f"{KEINE}.", symbol="mdi:radiator-off")
         if geschaetzt and r["thermostate"]:
             B.neu(
                 f"ohne_fuehler_{name}", "info", f"{name} hat keinen Raumfühler",
                 "Die Temperatur stammt vom Thermostat direkt am Heizkörper.",
+                kosten=f"{KEINE}.",
                 warum="Dort ist es beim Heizen meist 2–3 K wärmer als im Raum. Das Thermostat schließt dann zu früh, und die Analyse "
                 "kann den Raum nur grob bewerten.",
                 tipp="Einen kleinen Funk-Temperaturfühler auf Sitzhöhe an eine Innenwand stellen.",
@@ -333,10 +364,15 @@ def analysieren(D: Daten) -> Bereich:
         if alle_warm:
             kleinste = min(a for _, a, _ in abweichungen_72)
             vorschlag = f" Vorschlag: Steigung von {de(steigung, 2)} auf {de(max(0.2, steigung - 0.05), 2)} senken und ein paar Tage beobachten." if steigung else ""
+            je_kelvin = heizstrom_jahr * V.COP_JE_KELVIN * p if heizstrom_jahr else None
             B.neu(
                 "heizkurve_runter", "hinweis", "Heizkurve kann vermutlich etwas runter",
                 f"In den letzten 3 Tagen waren alle Räume mit Fühler im Mittel mindestens {de(kleinste, 1)} K wärmer als ihr Ziel – "
                 "die Thermostate mussten also drosseln." + vorschlag,
+                kosten=(f"jedes Kelvin weniger Vorlauf spart grob ≈ {euro(je_kelvin)} im Jahr ({de(V.COP_JE_KELVIN * 100, 1)} % von "
+                        f"≈ {euro(heizstrom_jahr * p)} Heizstrom, {ct(p)}).") if je_kelvin else
+                f"jedes Kelvin weniger Vorlauf spart grob {de(V.COP_JE_KELVIN * 100, 1)} % Heizstrom.",
+                kosten_kurz=f"−{kurz(je_kelvin, 'Jahr', ca=False)} je K" if je_kelvin else "",
                 warum=f"Niedrigerer Vorlauf = bessere Arbeitszahl (grob {de(V.COP_JE_KELVIN * 100, 1)} % je Kelvin). Die Räume bleiben "
                 "trotzdem warm, wenn die Heizkörper dann weiter aufmachen.",
                 tipp="Schritt für Schritt absenken (je Schritt 0,05 Steigung bzw. 1 K) und jeweils 2–3 kalte Tage abwarten. "
@@ -347,10 +383,46 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 "mehrere_kalt", "hinweis", "Mehrere Räume öfter zu kalt",
                 f"In den letzten 3 Tagen waren {aufzaehlung(kalte)} jeweils mehrere Stunden über 1 K unter dem Ziel.",
+                kosten=f"{KEINE}; die Heizkurve höher zu stellen kostet je Kelvin grob "
+                + (f"≈ {euro(heizstrom_jahr * V.COP_JE_KELVIN * p)} im Jahr" if heizstrom_jahr else f"{de(V.COP_JE_KELVIN * 100, 1)} % Heizstrom")
+                + ", ein hydraulischer Abgleich spart eher.",
                 warum="Entweder ist die Heizkurve zu niedrig, oder einzelne Heizkörper bekommen zu wenig Wasser (hydraulischer Abgleich).",
                 tipp="Die Heizkörper-Messung zeigt, welcher Heizkörper bremst und ob die Kurve hoch muss.",
                 symbol="mdi:home-thermometer-outline",
             )
+
+    # --- Folge-Empfehlung: Ventile bewusst offen (Antwort „gewollt“ auf Komfort „AN“ oder ein hohes Ziel)
+    antworten = D.meta.get("antworten") or {}
+    offen_gewollt = [bid for bid, a in antworten.items() if a.get("art") == "gewollt"
+                     and (bid.startswith(f"{KEY}.komfort_an_") or bid.startswith(f"{KEY}.ziel_hoch_"))]
+    if offen_gewollt:
+        namen = []
+        for bid in offen_gewollt:
+            rest = bid.split("_an_", 1)[1] if "komfort_an_" in bid else bid.split("ziel_hoch_", 1)[1]
+            namen.append(D.name(rest) if "." in rest else rest)
+        zu_warm = [(u["name"], u["ist"] - u["soll"]) for u in uebersicht
+                   if u["ist"] is not None and u["soll"] is not None and not u["geschaetzt"] and u["ist"] - u["soll"] >= 1.0]
+        je_kelvin = heizstrom_jahr * V.COP_JE_KELVIN * p if heizstrom_jahr else None
+        k_warm = sum((je_grad(r) or 0.0) * d for r in liste for n, d in zu_warm if r["name"] == n)
+        B.neu(
+            "ventile_offen", "hinweis" if zu_warm else "info", "Ventile bewusst offen – Regelung über die Heizkurve",
+            f"Als gewollt markiert: {aufzaehlung(sorted(set(namen)))}. Die Ventile bleiben offen, die Raumtemperatur soll über die "
+            "Heizkurve der Wärmepumpe kommen."
+            + (f" Gerade zu warm: {aufzaehlung([f'{n} +{de(d, 1)} K' for n, d in zu_warm])}." if zu_warm else " Gerade ist kein Raum zu warm – passt."),
+            kosten=((f"zu warme Räume grob ≈ {euro(k_warm)} im Jahr; " if zu_warm and k_warm else "")
+                    + (f"jedes Kelvin weniger Vorlauf spart grob ≈ {euro(je_kelvin)} im Jahr." if je_kelvin else
+                       f"jedes Kelvin weniger Vorlauf spart grob {de(V.COP_JE_KELVIN * 100, 1)} % Heizstrom.")),
+            kosten_kurz=kurz(k_warm, "Jahr") if zu_warm and k_warm else "",
+            warum="Offene Ventile senken den nötigen Vorlauf – die Wärmepumpe arbeitet effizienter und taktet weniger. Ganz ohne "
+            "Begrenzung heizen Räume mit Sonne, Kochen oder Besuch aber über, und ein Heizkörper mit zu wenig Wasser zwingt die "
+            "ganze Kurve nach oben.",
+            tipp="Statt „AN“ das Thermostat 1–2 K über die Wunschtemperatur stellen (z. B. 22 °C): Im Alltag bleibt es offen, bei "
+            "Fremdwärme drosselt es. Die Heizkurve in kleinen Schritten ändern (0,05 Steigung oder 1 K) und 2–3 ähnlich kalte Tage "
+            "abwarten – bei Frost die Steigung, bei mildem Wetter das Niveau. Maßstab ist der Raum, der als Erster zu kalt wird. "
+            "Vorher mit der Heizkörper-Messung prüfen, ob jeder Heizkörper genug Wasser bekommt.",
+            werte={"zu_warm": len(zu_warm)},
+            symbol="mdi:valve-open",
+        )
 
     phase = messung.gueltig(D.messung)["phase"]
     if phase in ("aus", "abgebrochen"):
@@ -358,6 +430,7 @@ def analysieren(D: Daten) -> Bereich:
             "messung_empfohlen", "info", "Heizkörper-Messung noch nicht gemacht",
             "Mit Anlegefühlern an Vor- und Rücklauf lässt sich messen, wie viel Wärme an jedem Heizkörper ankommt – und ob ein "
             "Raum (z. B. das Wohnzimmer) vom Flur-Heizkörper abhängt.",
+            kosten=f"{KEINE} – die Messung zeigt, wo sich sparen lässt.",
             tipp="Im Bereich „Heizkörper-Messung“ auf „Messung starten“ tippen – die Anleitung führt Schritt für Schritt.",
             symbol="mdi:clipboard-play-outline",
         )

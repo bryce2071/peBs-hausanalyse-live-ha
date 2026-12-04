@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from .basis import Bereich, Daten, aufzaehlung, de, median_oder_none, prozent, zahl
 from .energie import bestes_fenster, gesamtverbrauch, pv_ids, pv_jetzt_kw, stunden_des_tages, ueberschuss_je_stunde, ueberschuss_zeiten
+from .kosten import KEINE, ct, euro, kurz, strom_wert, strompreis, verguetung
 
 KEY = "pv"
 OK_WERTE = {"no_error", "no error", "0", "ok", "running", "none", "kein fehler", "normal", "keine", ""}
@@ -63,6 +64,8 @@ def analysieren(D: Daten) -> Bereich:
         return B
     heute_s = D.tagesbeginn(D.heute)
     gestern = D.gestern()
+    g_s, g_e = D.tagesbeginn(gestern), heute_s
+    p, verg = strompreis(D), verguetung(D)
 
     def pv_tag(tag: dt.date) -> float | None:
         werte = [D.tag_summe(e, tag) for e in ids]
@@ -71,8 +74,10 @@ def analysieren(D: Daten) -> Bereich:
 
     pv_heute = sum(D.summe(e, heute_s, D.jetzt, abdeckung=0.3) or 0.0 for e in ids)
     prognose = D.wert(D.c("pv_prognose_heute"))
+    einsp_heute = D.summe(D.c("netz_einspeisung"), heute_s, D.jetzt, abdeckung=0.3) or 0.0
+    wert_heute = max(0.0, pv_heute - einsp_heute) * p + min(einsp_heute, pv_heute) * verg
     B.kennzahl("pv_heute", "PV heute", pv_heute, "kWh", symbol="mdi:solar-power",
-               vergleich=f"Prognose {de(prognose)} kWh" if prognose is not None else None)
+               vergleich=(f"Prognose {de(prognose)} kWh · " if prognose is not None else "") + f"≈ {euro(wert_heute)} wert")
     B.kpi["pv_heute"] = pv_heute
     morgen = D.wert(D.c("pv_prognose_morgen"))
     if morgen is not None:
@@ -97,9 +102,14 @@ def analysieren(D: Daten) -> Bereich:
         t = D.tag_mittel(D.c("aussentemp"), gestern)
         if t is not None and t <= 1:
             gruende.append("Schnee oder Reif auf den Modulen ist möglich")
+        wert_kwh = strom_wert(D, g_s, g_e)
+        fehlt = prog_g - ist_g
         B.neu(
             "unter_prognose", "hinweis", "PV gestern deutlich unter Prognose",
             f"Gestern kamen {de(ist_g)} kWh, vorhergesagt waren {de(prog_g)} kWh ({prozent(ist_g / prog_g)}).",
+            kosten=f"die {de(fehlt)} kWh weniger als vorhergesagt wären ≈ {euro(fehlt * wert_kwh)} wert gewesen ({ct(wert_kwh)}: selbst "
+            "genutzt spart Sonnenstrom den Strompreis, eingespeist bringt er die Vergütung).",
+            kosten_kurz=kurz(fehlt * wert_kwh),
             warum=("Mögliche Gründe: " + aufzaehlung(gruende + ["Wolken anders als vorhergesagt", "Verschattung", "Störung am Wechselrichter"]) + "."),
             tipp="Passiert das öfter, Wechselrichter-Meldungen und die Werte der einzelnen Modulflächen in Solarweb prüfen.",
             symbol="mdi:solar-power-variant-outline",
@@ -114,18 +124,32 @@ def analysieren(D: Daten) -> Bereich:
             return w[1] / sum(w)  # type: ignore[arg-type]
         frueher = median_oder_none(anteil(D.heute - dt.timedelta(days=i)) for i in range(2, 31))
         jetzt = anteil(gestern)
+        w_g = [D.tag_summe(eid, gestern) or 0.0 for eid in ids]
+        wert_kwh = strom_wert(D, g_s, g_e)
+
+        def wr_kosten(fehlt: float) -> tuple[str, str]:
+            fehlt = max(0.0, fehlt)
+            return (f"gestern fehlten grob {de(fehlt, 1)} kWh ≈ {euro(fehlt * wert_kwh)}; jeder Tag so ≈ {euro(fehlt * wert_kwh * 30)} im "
+                    f"Monat ({ct(wert_kwh)}).", kurz(fehlt * wert_kwh))
+
         if frueher and jetzt is not None and frueher > 0.05 and jetzt < 0.6 * frueher:
+            kosten_text, kosten_k = wr_kosten((sum(w_g) - w_g[1]) * frueher / (1 - frueher) - w_g[1])
             B.neu(
                 "wechselrichter_anteil", "warnung", f"{D.name(ids[1])} liefert ungewöhnlich wenig",
                 f"Gestern kam nur {prozent(jetzt)} des PV-Stroms von {D.name(ids[1])}, sonst {prozent(frueher)}.",
+                kosten=kosten_text,
+                kosten_kurz=kosten_k,
                 warum="Wenn eine Anlage im Verhältnis zur anderen abfällt, ist meist sie gestört oder abgeschaltet (Wolken treffen beide).",
                 tipp="Wechselrichter-Display bzw. Solarweb prüfen; ggf. Wechselrichter neu starten.",
                 symbol="mdi:solar-panel",
             )
         elif frueher and jetzt is not None and frueher < 0.95 and jetzt > 1 - 0.6 * (1 - frueher):
+            kosten_text, kosten_k = wr_kosten((sum(w_g) - w_g[0]) * (1 - frueher) / frueher - w_g[0])
             B.neu(
                 "wechselrichter_anteil", "warnung", f"{D.name(ids[0])} liefert ungewöhnlich wenig",
                 f"Gestern kam fast der ganze PV-Strom von {D.name(ids[1])}.",
+                kosten=kosten_text,
+                kosten_kurz=kosten_k,
                 tipp="Wechselrichter-Display bzw. Solarweb prüfen.",
                 symbol="mdi:solar-panel",
             )
@@ -137,6 +161,7 @@ def analysieren(D: Daten) -> Bereich:
             continue  # bei Dunkelheit/wenig Licht normal
         if zustand.lower() not in OK_WERTE and zustand.lower() not in ("unavailable", "unknown"):
             B.neu(f"fehler_{eid}", "warnung", f"{D.name(eid)}: {zustand}", f"Der Wechselrichter meldet „{zustand}“.",
+                  kosten=f"{KEINE}, solange er Strom liefert – fällt er aus, fehlt sein Ertrag.",
                   tipp="Fehlercode in Solarweb bzw. im Handbuch nachschlagen.", symbol="mdi:alert-circle-outline")
 
     # --- Eigenverbrauch und Autarkie (7 Tage)
@@ -148,12 +173,12 @@ def analysieren(D: Daten) -> Bereich:
     if pv7 > 1 and einsp7 is not None:
         ev = max(0.0, min(1.0, (pv7 - einsp7) / pv7))
         B.kennzahl("eigenverbrauch", "Eigenverbrauch 7 Tage", ev * 100, "%", 0, symbol="mdi:home-import-outline",
-                   vergleich=f"{de(einsp7)} kWh eingespeist")
+                   vergleich=f"{de(einsp7)} kWh eingespeist ≈ {euro(einsp7 * verg)}")
         B.kpi["eigenverbrauch_7_tage"] = ev * 100
     if verbrauch7 and bezug7 is not None:
         aut = max(0.0, min(1.0, 1 - bezug7 / verbrauch7))
         B.kennzahl("autarkie", "Autarkie 7 Tage", aut * 100, "%", 0, symbol="mdi:shield-home-outline",
-                   vergleich=f"{de(bezug7)} kWh aus dem Netz")
+                   vergleich=f"{de(bezug7)} kWh aus dem Netz ≈ {euro(bezug7 * p)}")
         B.kpi["autarkie_7_tage"] = aut * 100
 
     # --- Akku
@@ -179,6 +204,9 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     "akku_wirkungsgrad", "hinweis", "Akku verliert viel Energie",
                     f"In 30 Tagen gingen {de(l30, 0)} kWh in den Akku und nur {de(e30, 0)} kWh wieder heraus ({prozent(wg)}).",
+                    kosten=f"grob ≈ {euro((l30 - e30) * p)} in 30 Tagen ({de(l30 - e30, 0)} kWh, die abends fehlen und dann aus dem "
+                    f"Netz kommen, {ct(p)}); gegenüber üblichen 90 % sind ≈ {euro(max(0.0, 0.9 * l30 - e30) * p)} zu viel.",
+                    kosten_kurz=kurz(max(0.0, 0.9 * l30 - e30) * p, "30 T."),
                     warum="Üblich sind rund 85–95 %. Verluste entstehen durch Umwandlung, Eigenverbrauch des Speichers und "
                     "Heizung im Winter; ein großer Teil kann auch noch im Akku stecken, wenn er voller ist als vor 30 Tagen.",
                     tipp="Über einen längeren Zeitraum beobachten; bleibt es so, Speicher-Einstellungen/Firmware prüfen.",
@@ -188,6 +216,7 @@ def analysieren(D: Daten) -> Bereich:
         if D.c("akku_soc"):
             leer = 0
             naechte = 0
+            nachtbezug = 0.0
             for i in range(0, 7):
                 s = D.tagesbeginn(D.heute - dt.timedelta(days=i))
                 werte = [z.minimum for z in D.stundenzeilen(D.c("akku_soc"), s, s + dt.timedelta(hours=7)) if z.minimum is not None]
@@ -195,10 +224,14 @@ def analysieren(D: Daten) -> Bereich:
                     naechte += 1
                     if min(werte) <= 10:
                         leer += 1
+                    nachtbezug += D.summe(D.c("netz_bezug"), s, min(D.jetzt, s + dt.timedelta(hours=7)), abdeckung=0.5) or 0.0
             if naechte >= 5 and leer >= naechte - 1:
                 B.neu(
                     "akku_nachts_leer", "info", "Akku ist nachts meist leer",
                     f"In {leer} der letzten {naechte} Nächte fiel der Ladestand auf 10 % oder darunter.",
+                    kosten=f"nachts (0–7 Uhr) kamen in diesen {naechte} Nächten {de(nachtbezug, 0)} kWh aus dem Netz ≈ {euro(nachtbezug * p)} "
+                    f"({ct(p)}) – aus dem Akku hätte eine kWh nur die entgangene Vergütung ({ct(verg)}) gekostet.",
+                    kosten_kurz=kurz(nachtbezug * p, f"{naechte} Nächte"),
                     warum="Im Winter liefert die PV zu wenig, um den Akku für die Nacht zu füllen – das ist normal. Im Sommer wäre es "
                     "ein Zeichen für einen zu kleinen Speicher oder große Verbraucher in der Nacht (Wallbox, Wärmepumpe).",
                     symbol="mdi:battery-10",
@@ -214,6 +247,9 @@ def analysieren(D: Daten) -> Bereich:
             "sonne_heute", "info", f"Heute viel Sonne erwartet ({de(prognose, 0)} kWh)",
             f"An ähnlich sonnigen Tagen waren zuletzt rund {de(kwh, 0)} kWh übrig, meist {wann} – Waschmaschine, Spülmaschine, "
             "Trockner und das Auto am besten dann laufen lassen.",
+            kosten=f"wer das Übrige heute selbst nutzt statt einzuspeisen, spart bis zu ≈ {euro(kwh * (p - verg))} "
+            f"({de(kwh, 0)} kWh × ({ct(p)} − {ct(verg)})).",
+            kosten_kurz=f"bis −{euro(kwh * (p - verg))}",
             symbol="mdi:weather-sunny",
         )
 

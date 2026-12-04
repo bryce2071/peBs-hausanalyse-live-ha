@@ -23,6 +23,7 @@ from .energie import (
     wp_strom,
     wp_strom_ids,
 )
+from .kosten import NUR_AUSWERTUNG, ct, euro, kurz, tag_netzkosten, typische_netzkosten_bis_jetzt
 
 KEY = "strom"
 
@@ -129,16 +130,36 @@ def analysieren(D: Daten) -> Bereich:
     B.kpi["verbrauch_heute"] = heute
     B.kpi["verbrauch_gestern"] = v_gestern
 
-    # Kosten heute
+    # Kosten heute und gestern (Netzbezug × Strompreis − Einspeisung × Vergütung)
     bezug_heute = D.summe(D.c("netz_bezug"), heute_start, D.jetzt, abdeckung=0.5)
     einsp_heute = D.summe(D.c("netz_einspeisung"), heute_start, D.jetzt, abdeckung=0.5) or 0.0
     p_bezug = preis(D, "strompreis", 0.35)
     p_einsp = preis(D, "einspeiseverguetung", 0.08)
+    kosten_typisch_jetzt = typische_netzkosten_bis_jetzt(D)
+    kosten_heute = None
     if bezug_heute is not None:
-        kosten = bezug_heute * p_bezug - einsp_heute * p_einsp
-        B.kennzahl("kosten_heute", "Stromkosten heute", kosten, "€", 2, symbol="mdi:currency-eur",
-                   vergleich=f"{de(bezug_heute)} kWh Netz zu {de(p_bezug * 100, 1)} ct")
-        B.kpi["kosten_heute"] = kosten
+        kosten_heute = bezug_heute * p_bezug - einsp_heute * p_einsp
+        B.kennzahl("kosten_heute", "Stromkosten heute", kosten_heute, "€", 2, text=euro(kosten_heute, genau=True), symbol="mdi:currency-eur",
+                   vergleich=f"{de(bezug_heute)} kWh Netz zu {ct(p_bezug)}"
+                   + (f" · üblich bis jetzt {euro(kosten_typisch_jetzt, genau=True)}" if kosten_typisch_jetzt is not None else ""))
+        B.kpi["kosten_heute"] = kosten_heute
+    kosten_gestern = tag_netzkosten(D, gestern)
+    kosten_typisch = median_oder_none(tag_netzkosten(D, t) for t in vortage)
+    if kosten_gestern is not None:
+        B.kennzahl("kosten_gestern", "Stromkosten gestern", kosten_gestern, "€", 2, text=euro(kosten_gestern, genau=True), symbol="mdi:cash",
+                   vergleich=f"üblich {euro(kosten_typisch, genau=True)} · Einspeisung abgezogen" if kosten_typisch is not None
+                   else "Einspeisung abgezogen")
+        B.kpi["kosten_gestern"] = kosten_gestern
+
+    def kosten_vergleich(ist: float | None, ueblich: float | None, kwh_diff: float, wann: str) -> tuple[str, str]:
+        """Kosten-Satz und Kurzform für „mehr/weniger Strom als üblich“: aus dem Netzzähler, sonst kWh × Strompreis."""
+        if ist is not None and ueblich is not None:
+            diff = ist - ueblich
+            return (f"{wann} {euro(ist, genau=True)} fürs Netz (Einspeisung abgezogen), üblich {euro(ueblich, genau=True)} – also "
+                    f"{euro(abs(diff), genau=True)} {'mehr' if diff >= 0 else 'weniger'}.", kurz(diff, vorzeichen=True))
+        diff = kwh_diff * p_bezug
+        return (f"{euro(abs(diff))} {'mehr' if diff >= 0 else 'weniger'} ({de(abs(kwh_diff))} kWh × {ct(p_bezug)}).",
+                kurz(diff, vorzeichen=True))
 
     # --- Gestern auffällig?
     if v_gestern is not None and v_typisch is not None and v_typisch > 2:
@@ -146,19 +167,25 @@ def analysieren(D: Daten) -> Bereich:
         rel = diff / v_typisch
         if rel >= 0.25 and diff >= 5:
             treiber = [t for t in _treiber(D, gestern, vortage) if t[1] >= 0.5]
-            teile = [f"{n} +{de(d)} kWh" + (f" ({g})" if g else "") for n, d, g in treiber[:4]]
+            teile = [f"{n} +{de(d)} kWh ({euro(d * p_bezug, vorzeichen=True)}" + (f"; {g})" if g else ")") for n, d, g in treiber[:4]]
+            kosten_text, kosten_k = kosten_vergleich(kosten_gestern, kosten_typisch, diff, "gestern")
             B.neu(
                 "gestern_hoch", "hinweis", f"Gestern {prozent(rel, vorzeichen=True)} Strom",
                 f"Gestern wurden {de(v_gestern)} kWh verbraucht, üblich sind {de(v_typisch)} kWh (Median der 14 Tage davor).",
+                kosten=kosten_text,
+                kosten_kurz=kosten_k,
                 warum=("Mehr gebraucht haben: " + aufzaehlung(teile) + ".") if teile else "Kein einzelner Verbraucher sticht heraus.",
                 tipp="Ist der Mehrverbrauch erklärbar (kalter Tag, Auto geladen, Wäschetag), ist alles gut. Sonst lohnt ein Blick auf die genannten Geräte.",
                 werte={"gestern": v_gestern, "ueblich": v_typisch},
                 symbol="mdi:trending-up",
             )
         elif rel <= -0.3 and diff <= -5:
+            kosten_text, kosten_k = kosten_vergleich(kosten_gestern, kosten_typisch, diff, "gestern")
             B.neu(
                 "gestern_niedrig", "info", f"Gestern {prozent(-rel)} weniger Strom",
                 f"Gestern {de(v_gestern)} kWh statt üblicher {de(v_typisch)} kWh.",
+                kosten=kosten_text,
+                kosten_kurz=kosten_k,
                 warum="Milderes Wetter, Abwesenheit oder das Auto wurde nicht geladen.",
                 symbol="mdi:trending-down",
             )
@@ -176,9 +203,12 @@ def analysieren(D: Daten) -> Bereich:
                 wb_w = wb * 1000 if wb < 50 else wb
                 if wb_w > 500:
                     jetzt_teile.append(f"Wallbox {de(wb_w / 1000, 1)} kW")
+            kosten_text, kosten_k = kosten_vergleich(kosten_heute, kosten_typisch_jetzt, diff, "bisher")
             B.neu(
                 "heute_hoch", "info", "Heute bisher deutlich mehr Strom",
                 f"Seit Mitternacht {de(heute)} kWh, an den letzten 14 Tagen bis zu dieser Uhrzeit üblich {de(typisch_jetzt)} kWh.",
+                kosten=kosten_text,
+                kosten_kurz=kosten_k,
                 warum=("Gerade läuft: " + aufzaehlung(jetzt_teile) + ".") if jetzt_teile else "",
                 symbol="mdi:chart-line",
             )
@@ -192,6 +222,7 @@ def analysieren(D: Daten) -> Bereich:
             "wallbox_netz", "warnung", "Netzzähler sieht weniger, als die Wallbox lädt",
             f"In {wn['stunden']} Ladestunden der letzten 7 Tage lud die Wallbox im Mittel mit {de(wn['wallbox_w'] / 1000, 1)} kW, "
             f"der Netzzähler zeigte fürs ganze Haus aber nur {de(wn['netz_w'] / 1000, 1)} kW – ohne Sonne und mit leerem Akku.",
+            kosten=NUR_AUSWERTUNG + ". Nur die Auswertungen (auch die Stromkosten hier) fallen zu niedrig aus.",
             warum="Das geht physikalisch nicht, wenn beide richtig messen und die Wallbox hinter dem Netzzähler hängt. "
             f"Der Hauszähler sieht nur rund {prozent(wn['sichtbar'])} der Ladeleistung. Dann rechnen Energie-Dashboard, Autarkie, "
             "das Überschussladen von evcc und diese Analyse mit zu wenig Hausverbrauch – an Ladetagen fehlen schnell 20 kWh und mehr.",
@@ -219,7 +250,9 @@ def analysieren(D: Daten) -> Bereich:
             welche = [t for k, t in (("wp_strom", "Wärmepumpen-Strom"), ("netz", "Netzzähler")) if k in unsicher]
             unsicher_text = (f" Vorsicht: Die Messung von {aufzaehlung(welche)} ist unstimmig (siehe dort) – der Wert ist deshalb unsicher.")
         B.kennzahl("haushalt_jahr", "Haushaltsstrom aufs Jahr", jahr, "kWh", 0, symbol="mdi:home-outline",
-                   vergleich=f"ähnliche Haushalte Ø {de(ref, 0)} kWh" + (" · unsicher" if unsicher_text else ""))
+                   vergleich=f"≈ {euro(jahr * p_bezug)} · ähnliche Haushalte Ø {de(ref, 0)} kWh" + (" · unsicher" if unsicher_text else ""))
+        hh_kosten = (f"≈ {euro(jahr * p_bezug)} im Jahr, ähnliche Haushalte ≈ {euro(ref * p_bezug)} – zum Strompreis gerechnet "
+                     f"({ct(p_bezug)}); was die PV deckt, kostet tatsächlich weniger.")
         B.kpi["haushaltsstrom_jahr"] = jahr
         if jahr < 0:
             pass
@@ -228,6 +261,8 @@ def analysieren(D: Daten) -> Bereich:
                 "haushalt_vergleich", "info", "Haushaltsstrom: Vergleich noch unsicher",
                 f"Ohne Wärmepumpe und Wallbox hochgerechnet {de(jahr, 0)} kWh/Jahr{basis_text} – ähnliche Haushalte "
                 f"({personen} Personen, Einfamilienhaus) Ø {de(ref, 0)} kWh.{unsicher_text}",
+                kosten=hh_kosten,
+                kosten_kurz=kurz(jahr * p_bezug, "Jahr"),
                 quelle=V.STROMSPIEGEL_QUELLE,
                 symbol="mdi:scale-balance",
             )
@@ -236,6 +271,9 @@ def analysieren(D: Daten) -> Bereich:
                 "haushalt_hoch", "hinweis", "Haushaltsstrom über dem Durchschnitt",
                 f"Ohne Wärmepumpe und Wallbox braucht ihr hochgerechnet {de(jahr, 0)} kWh im Jahr{basis_text}. "
                 f"{personen}-Personen-Haushalte im Einfamilienhaus brauchen im Schnitt {de(ref, 0)} kWh.",
+                kosten=f"≈ {euro(jahr * p_bezug)} im Jahr, ähnliche Haushalte ≈ {euro(ref * p_bezug)} – also ≈ "
+                f"{euro((jahr - ref) * p_bezug)} mehr ({ct(p_bezug)}; was die PV deckt, kostet tatsächlich weniger).",
+                kosten_kurz=kurz((jahr - ref) * p_bezug, "Jahr", vorzeichen=True),
                 warum="Typische Ursachen: alte Kühlgeräte, Geräte im Dauerbetrieb (Server, Aquarium, Pumpen), viel Trocknen.",
                 tipp="Die Liste der Haushaltsgeräte und die Grundlast zeigen, wo es herkommt.",
                 quelle=V.STROMSPIEGEL_QUELLE,
@@ -248,6 +286,8 @@ def analysieren(D: Daten) -> Bereich:
                 "haushalt_vergleich", "info",
                 "Haushaltsstrom " + lage,
                 f"Ohne Wärmepumpe und Wallbox hochgerechnet {de(jahr, 0)} kWh/Jahr{basis_text} – ähnliche Haushalte ({personen} Personen, Einfamilienhaus) Ø {de(ref, 0)} kWh.",
+                kosten=hh_kosten,
+                kosten_kurz=kurz(jahr * p_bezug, "Jahr"),
                 quelle=V.STROMSPIEGEL_QUELLE,
                 symbol="mdi:scale-balance",
             )
@@ -270,15 +310,17 @@ def analysieren(D: Daten) -> Bereich:
     if jetzt_nacht is not None:
         kwh_jahr = jetzt_nacht * 8.76
         B.kennzahl("grundlast", "Grundlast nachts", jetzt_nacht, "W", 0, symbol="mdi:power-plug-outline",
-                   vergleich=f"≈ {de(kwh_jahr, 0)} kWh/Jahr" + (f", vorher {de(frueher, 0)} W" if frueher else ""))
+                   vergleich=f"≈ {de(kwh_jahr, 0)} kWh ≈ {euro(kwh_jahr * p_bezug)} im Jahr" + (f", vorher {de(frueher, 0)} W" if frueher else ""))
         B.kpi["grundlast"] = jetzt_nacht
         if frueher is not None and jetzt_nacht > frueher * 1.3 and jetzt_nacht - frueher >= 40:
             mehr = jetzt_nacht - frueher
             B.neu(
                 "grundlast_gestiegen", "hinweis", "Grundlast ist gestiegen",
                 f"Nachts laufen jetzt dauerhaft rund {de(jetzt_nacht, 0)} W, in den Wochen davor {de(frueher, 0)} W.",
-                warum=f"{de(mehr, 0)} W mehr rund um die Uhr sind ≈ {de(mehr * 8.76, 0)} kWh bzw. {de(mehr * 8.76 * p_bezug, 0)} € im Jahr. "
-                "Meist ist ein Gerät dazugekommen oder hängt fest (Heizlüfter, Pumpe, Ladegerät, Rechner).",
+                kosten=f"{de(mehr, 0)} W mehr rund um die Uhr sind ≈ {de(mehr * 8.76, 0)} kWh bzw. ≈ {euro(mehr * 8.76 * p_bezug)} "
+                f"mehr im Jahr ({ct(p_bezug)}); die ganze Grundlast kostet ≈ {euro(kwh_jahr * p_bezug)} im Jahr.",
+                kosten_kurz=kurz(mehr * 8.76 * p_bezug, "Jahr", vorzeichen=True),
+                warum="Meist ist ein Gerät dazugekommen oder hängt fest (Heizlüfter, Pumpe, Ladegerät, Rechner).",
                 tipp="Nachts schauen, welche Steckdosen/Geräte Leistung zeigen; Messsteckdosen helfen.",
                 symbol="mdi:sleep",
             )
@@ -286,6 +328,9 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 "grundlast_hoch", "info", "Grundlast eher hoch",
                 f"Nachts laufen dauerhaft rund {de(jetzt_nacht, 0)} W (≈ {de(kwh_jahr, 0)} kWh/Jahr).",
+                kosten=f"≈ {euro(kwh_jahr * p_bezug)} im Jahr, wenn alles aus dem Netz kommt ({ct(p_bezug)}) – tagsüber deckt die PV "
+                f"einen Teil. Jede 10 W weniger sparen ≈ {euro(10 * 8.76 * p_bezug)} im Jahr.",
+                kosten_kurz=kurz(kwh_jahr * p_bezug, "Jahr"),
                 warum="Dauerverbraucher wie NAS, Aquarium, Router, Kühlgeräte und Standby summieren sich.",
                 tipp="Geräte, die nachts nicht gebraucht werden, mit Zeitschaltung oder Steckerleiste abschalten.",
                 symbol="mdi:power-sleep",
@@ -317,6 +362,7 @@ def analysieren(D: Daten) -> Bereich:
                 "bilanz", "warnung", "Messwerte passen nicht zusammen",
                 f"Die einzeln gemessenen Verbraucher ergeben in 7 Tagen {de(summe_teile)} kWh – mehr als das ganze Haus "
                 f"laut Netz, PV und Akku verbraucht hat ({de(gesamt7)} kWh).",
+                kosten=NUR_AUSWERTUNG + ".",
                 warum="Ein Zähler misst zu viel oder doppelt (z. B. Wallbox auch im Hauszähler einer Unterverteilung) – "
                 "oder Netz/PV/Akku sind unvollständig eingetragen.",
                 tipp="Energie-Einstellungen von Home Assistant und die Zuordnung in dieser Integration prüfen.",

@@ -171,18 +171,22 @@
       },
       "geraete": {
         "title": "Haushaltsgeräte und Licht",
-        "description": "Geräte mit Messsteckdose (Energie-Zähler) und die Lampen, deren Brenndauer ausgewertet wird.",
+        "description": "Geräte mit Messsteckdose (Energie-Zähler) und die Lampen, deren Brenndauer und Kosten ausgewertet werden.",
         "data": {
           "kuehlschrank": "Kühlschrank",
           "waschmaschine": "Waschmaschine",
           "trockner": "Wäschetrockner",
           "geschirrspueler": "Geschirrspüler",
           "weitere_geraete": "Weitere Geräte",
-          "lichter": "Lampen"
+          "lichter": "Lampen",
+          "lampe_watt": "Leistung je Lampe ohne Messung",
+          "lampen_watt": "Leistung einzelner Lampen"
         },
         "data_description": {
           "weitere_geraete": "Werden auf plötzlichen Mehrverbrauch überwacht.",
-          "lichter": "Keine Gruppen und kein Aquarium-Licht."
+          "lichter": "Keine Gruppen und kein Aquarium-Licht. Hat eine Lampe am selben Gerät einen Leistungs- oder Energiesensor (z. B. von Powercalc), rechnet die Analyse die Kosten damit.",
+          "lampe_watt": "Für die Kosten von Lampen ohne Leistungsmessung (LED-Lampe meist 5–10 W).",
+          "lampen_watt": "Je Zeile eine Lampe mit Watt, z. B. „LED-Leiste TV = 14“ (Name oder Entität). Geht vor Messung und Schätzung."
         }
       },
       "messung": {
@@ -239,6 +243,28 @@
         "beenden": "Beenden",
         "abbrechen": "Abbrechen"
       }
+    },
+    "bereich": {
+      "options": {
+        "waermepumpe": "Wärmepumpe",
+        "heizung": "Räume & Heizkörper",
+        "strom": "Strom & Verbrauch",
+        "pv": "PV & Akku",
+        "mobilitaet": "Wallbox & E-Auto",
+        "geraete": "Haushaltsgeräte",
+        "licht": "Licht",
+        "fenster": "Fenster & Lüften",
+        "messwerte": "Messwerte & Sensoren",
+        "messung": "Heizkörper-Messung"
+      }
+    },
+    "antwort": {
+      "options": {
+        "gewollt": "So gewollt",
+        "geaendert": "Geändert / erledigt",
+        "notiz": "Nur Notiz",
+        "zuruecksetzen": "Antwort zurücknehmen"
+      }
     }
   },
   "services": {
@@ -273,6 +299,42 @@
     "ergebnis": {
       "name": "Ergebnis abrufen",
       "description": "Liefert das komplette letzte Ergebnis als Antwort (für Automationen und Fehlersuche)."
+    },
+    "verlauf": {
+      "name": "Verlauf der Befunde",
+      "description": "Liefert die gespeicherten Befunde der letzten Tage mit allen Texten (Text, Kosten, Warum, Tipp) und seit wann bzw. bis wann sie bestanden – auch die, die gerade nicht mehr angezeigt werden.",
+      "fields": {
+        "tage": {
+          "name": "Tage",
+          "description": "So weit zurück (Standard 14)."
+        },
+        "bereich": {
+          "name": "Bereich",
+          "description": "Nur diesen Bereich, z. B. licht, strom, waermepumpe (leer = alle)."
+        },
+        "nur_beendet": {
+          "name": "Nur beendete",
+          "description": "Nur Befunde, die nicht mehr angezeigt werden."
+        }
+      }
+    },
+    "befund_beantworten": {
+      "name": "Befund beantworten",
+      "description": "Antwort auf einen Befund: so gewollt (wird grün und zählt nicht mehr als Problem), geändert (12 Stunden ausgeblendet, danach wieder, wenn er noch besteht), nur eine Notiz oder zurücksetzen.",
+      "fields": {
+        "befund_id": {
+          "name": "Befund",
+          "description": "ID des Befunds, z. B. heizung.komfort_an_climate.h3_wz2_esstisch_rechts."
+        },
+        "antwort": {
+          "name": "Antwort",
+          "description": "gewollt, geaendert, notiz oder zuruecksetzen."
+        },
+        "notiz": {
+          "name": "Grund / Notiz",
+          "description": "Warum es so ist oder was geändert wurde."
+        }
+      }
     }
   }
 }

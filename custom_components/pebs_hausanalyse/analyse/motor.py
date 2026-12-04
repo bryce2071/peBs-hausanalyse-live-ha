@@ -34,6 +34,9 @@ NAMEN = {
     messung.KEY: ("Heizkörper-Messung", "mdi:clipboard-pulse-outline"),
 }
 BEREICHE = tuple(m.KEY for m in MODULE) + (messung.KEY,)
+# „Geändert“ gemeldet: so lange ausblenden, danach wieder zeigen, wenn es noch besteht
+GEAENDERT_STUNDEN = 12
+ANTWORT_ARTEN = ("gewollt", "geaendert", "notiz")
 
 
 def _ausgeblendet(D: Daten, befund_id: str) -> bool:
@@ -44,6 +47,43 @@ def _ausgeblendet(D: Daten, befund_id: str) -> bool:
         return dt.datetime.fromisoformat(bis) > D.jetzt
     except ValueError:
         return False
+
+
+def _antworten_anwenden(D: Daten, ergebnisse: list[Bereich]) -> list[str]:
+    """Antworten des Nutzers auf die Befunde anwenden.
+
+    gewollt → Befund bleibt sichtbar, aber grün (zählt nicht mehr als Problem); geändert → 12 Stunden ausgeblendet,
+    danach mit „besteht weiterhin“ zurück; Notiz → nur angehängt. Liefert die IDs, deren Antwort „geändert“ erledigt ist:
+    der Befund ist weg oder hat an einem neuen Tag einen neuen Stand.
+    """
+    antworten = D.meta.get("antworten") or {}
+    if not antworten:
+        return []
+    vorhanden = {x.id for b in ergebnisse for x in b.befunde}
+    erledigt = [bid for bid, a in antworten.items() if a.get("art") == "geaendert" and bid not in vorhanden]
+    for b in ergebnisse:
+        for x in b.befunde:
+            a = antworten.get(x.id)
+            if not a or a.get("art") not in ANTWORT_ARTEN:
+                continue
+            antwort: dict[str, Any] = {k: a.get(k) for k in ("art", "notiz", "zeit")}
+            if a["art"] == "gewollt":
+                antwort["stufe_vorher"] = x.stufe
+                x.stufe = "ok"
+            elif a["art"] == "geaendert":
+                if a.get("tag") != D.heute.isoformat() and a.get("text") and x.text != a.get("text"):
+                    erledigt.append(x.id)
+                    continue
+                try:
+                    gemeldet = dt.datetime.fromisoformat(str(a.get("zeit")))
+                except ValueError:
+                    gemeldet = None
+                if gemeldet and D.jetzt - gemeldet < dt.timedelta(hours=GEAENDERT_STUNDEN):
+                    antwort["verborgen"] = True
+                else:
+                    antwort["besteht"] = True
+            x.antwort = antwort
+    return erledigt
 
 
 def analysieren(D: Daten) -> dict[str, Any]:
@@ -64,8 +104,11 @@ def analysieren(D: Daten) -> dict[str, Any]:
         b.neu("fehler", "info", "Anzeige der Messung fehlgeschlagen", f"{type(err).__name__}: {err}", symbol="mdi:bug-outline")
         ergebnisse.append(b)
 
+    erledigt = _antworten_anwenden(D, ergebnisse)
+    # für den Verlauf alle Befunde – auch ausgeblendete und die als geändert gemeldeten
+    alle = [{**x.als_dict(), "ausgeblendet": _ausgeblendet(D, x.id)} for b in ergebnisse for x in b.befunde]
     for b in ergebnisse:
-        b.befunde = [x for x in b.befunde if not _ausgeblendet(D, x.id)]
+        b.befunde = [x for x in b.befunde if not _ausgeblendet(D, x.id) and not (x.antwort or {}).get("verborgen")]
 
     befunde = sorted(
         (x for b in ergebnisse for x in b.befunde),
@@ -97,4 +140,6 @@ def analysieren(D: Daten) -> dict[str, Any]:
         "befunde": [x.als_dict() for x in befunde[:60]],
         "kpi": kpi,
         "messung": (messung_bereich.extra.get("ansicht") if messung_bereich else None) or {},
+        "_alle": alle,
+        "_antworten_erledigt": erledigt,
     }

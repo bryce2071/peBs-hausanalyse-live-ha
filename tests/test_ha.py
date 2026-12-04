@@ -296,6 +296,25 @@ async def test_ablauf_mit_messung(monkeypatch):
     await a.async_ausblenden("geraete.kuehlschrank_hoch", 0)
     assert "geraete.kuehlschrank_hoch" in {b["id"] for b in a.ergebnis["befunde"]}
 
+    # Befund beantworten: gewollt mit Grund → grün, mit Antwort; zurücknehmen → wieder wie vorher
+    antwort = await a.async_beantworten("heizung.komfort_an_climate.h3", "gewollt", "  Ventile bewusst offen  ")
+    assert antwort["antwort"]["notiz"] == "Ventile bewusst offen" and antwort["antwort"]["titel"].startswith("H3")
+    b = next(x for x in a.ergebnis["befunde"] if x["id"] == "heizung.komfort_an_climate.h3")
+    assert b["stufe"] == "ok" and b["antwort"]["art"] == "gewollt"
+    assert "heizung.ventile_offen" in {x["id"] for x in a.ergebnis["befunde"]}
+    await a.async_beantworten("heizung.komfort_an_climate.h3", "zuruecksetzen")
+    b = next(x for x in a.ergebnis["befunde"] if x["id"] == "heizung.komfort_an_climate.h3")
+    assert b["stufe"] == "info" and b["antwort"] is None
+    assert "antworten" in ha_attrappe.Store.gespeichert[f"pebs_hausanalyse.{eintrag.entry_id}"]
+
+    # Verlauf: alle Befunde mit Texten gespeichert und abrufbar
+    v = a.verlauf(tage=14)
+    assert v["anzahl"] >= 10 and v["gespeichert"] >= v["anzahl"]
+    e = next(x for x in v["eintraege"] if x["befund"] == "geraete.kuehlschrank_hoch")
+    assert e["kosten"] and e["warum"] and e["tipp"] and e["seit"]
+    assert ha_attrappe.Store.gespeichert[f"pebs_hausanalyse.{eintrag.entry_id}.verlauf"]["eintraege"]
+    await a.async_speichern()
+
 
 async def test_mess_solltemperatur_aendern(monkeypatch):
     hass, D = _hass_mit_haus()

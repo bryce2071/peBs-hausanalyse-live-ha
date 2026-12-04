@@ -9,6 +9,7 @@ from typing import Any
 from . import vergleich as V
 from .basis import Bereich, Daten, Zeile, aufzaehlung, de, mittel, prozent
 from .energie import GERAETE_NAMEN, bestes_fenster, preis, stunden_des_tages, ueberschuss_je_stunde, ueberschuss_zeiten
+from .kosten import ct, euro, kurz
 
 KEY = "geraete"
 
@@ -65,6 +66,12 @@ def laeufe(zeilen: list[Zeile], schwelle: float, pause_min: float, min_kwh: floa
     if aktuell:
         gefunden.append(aktuell)
     return [g for g in gefunden if g["kwh"] >= min_kwh]
+
+
+def _mehr_je_lauf(kwh_je: float, sparsam: float, laeufe_jahr: float, preis_kwh: float, wort: str) -> str:
+    """Kosten-Satz für „viel Strom je Lauf“: je Lauf jetzt und sparsam, Unterschied aufs Jahr."""
+    return (f"je {wort} ≈ {euro(kwh_je * preis_kwh)}, sparsam ≈ {euro(sparsam * preis_kwh)} – bei rund {de(laeufe_jahr, 0)} im Jahr "
+            f"≈ {euro((kwh_je - sparsam) * laeufe_jahr * preis_kwh)} mehr ({ct(preis_kwh)}).")
 
 
 def _laeufe_geraet(D: Daten, art: str, eid: str, start: dt.datetime, ende: dt.datetime) -> list[dict[str, Any]]:
@@ -159,7 +166,9 @@ def _sonnenstrom(D: Daten, B: Bereich, arten: dict[str, str]) -> None:
         "ohne_sonne", "hinweis", "Geräte liefen ohne Sonnenstrom, obwohl genug übrig war",
         f"An {len(tage_mit)} der letzten {UEBERSCHUSS_TAGE} Tage war Sonnenstrom übrig ({de(eingespeist, 0)} kWh gingen ins Netz, "
         f"meist {wann}). Trotzdem liefen ohne Sonnenstrom, obwohl der Überschuss am selben oder nächsten Tag gereicht hätte: "
-        f"{aufzaehlung(teile)}. Zusammen rund {de(kwh, 1)} kWh bzw. {de(ersparnis, 2)} € in zwei Wochen.",
+        f"{aufzaehlung(teile)}. Zusammen rund {de(kwh, 1)} kWh in zwei Wochen.",
+        kosten=f"≈ {euro(ersparnis)} in zwei Wochen hätte der Sonnenstrom gespart ({de(kwh, 1)} kWh × ({ct(p_bezug)} − {ct(p_einsp)})).",
+        kosten_kurz=kurz(ersparnis, "2 Wochen"),
         warum=f"Eingespeist bringt eine kWh {de(p_einsp * 100, 0)} ct, aus dem Netz kostet sie {de(p_bezug * 100, 0)} ct – und was "
         "abends aus dem Akku kommt, fehlt ihm in der Nacht. Gezählt sind nur Läufe, für die wirklich genug übrig war: Was "
         "Akku, Wärmepumpe oder Auto aufnehmen, ist nicht übrig. Im Winter kommt dieser Hinweis deshalb nicht.",
@@ -196,7 +205,9 @@ def analysieren(D: Daten) -> Bereich:
         ref_woche = JE_WOCHE[art](personen)
         B.kennzahl(art, f"{name}: Läufe 7 Tage", anzahl, "", 0, symbol={
             "waschmaschine": "mdi:washing-machine", "trockner": "mdi:tumble-dryer", "geschirrspueler": "mdi:dishwasher"}[art],
-            vergleich=f"Ø {de(kwh_je, 2)} kWh je Lauf · ähnliche Haushalte ≈ {de(ref_woche, 1)}/Woche")
+            vergleich=f"Ø {de(kwh_je, 2)} kWh ≈ {euro((kwh_je or 0) * p_bezug)} je Lauf · ähnliche Haushalte ≈ {de(ref_woche, 1)}/Woche")
+        je_lauf = (kwh_je or 0.0) * p_bezug
+        laeufe_jahr = (anzahl if anzahl else ref_woche) / 7 * 365
         B.kpi[f"{art}_woche"] = float(anzahl)
         laeuft = any(lauf["ende"] >= D.jetzt - dt.timedelta(minutes=10) for lauf in laeufe_7)
         if laeuft:
@@ -205,6 +216,9 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 f"{art}_haeufig", "info", f"{name} läuft öfter als bei ähnlichen Haushalten",
                 f"{anzahl} Läufe in 7 Tagen – bei {personen} Personen üblich sind etwa {de(ref_woche, 1)}.",
+                kosten=f"jeder Lauf ≈ {euro(je_lauf)}; {de(anzahl - ref_woche, 1)} Läufe mehr je Woche sind ≈ "
+                f"{euro((anzahl - ref_woche) * 52 * je_lauf)} im Jahr ({ct(p_bezug)}).",
+                kosten_kurz=kurz((anzahl - ref_woche) * 52 * je_lauf, "Jahr", vorzeichen=True),
                 warum="Halb volle Ladungen kosten fast so viel Strom und Wasser wie volle.",
                 tipp="Möglichst voll beladen; bei der Spülmaschine reicht oft das Eco-Programm einmal am Tag.",
                 quelle=QUELLEN[art],
@@ -215,6 +229,8 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     "waschmaschine_energie", "hinweis", "Waschmaschine: viel Strom je Wäsche",
                     f"Im Mittel {de(kwh_je, 2)} kWh je Waschgang – sparsame Maschinen brauchen im Eco-Programm rund 0,5 kWh.",
+                    kosten=_mehr_je_lauf(kwh_je, V.KWH_JE_WAESCHE[0], laeufe_jahr, p_bezug, "Wäsche"),
+                    kosten_kurz=kurz((kwh_je - V.KWH_JE_WAESCHE[0]) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
                     warum="Der Strom geht fast nur ins Aufheizen: 60/90-°C-Wäschen und Kurzprogramme mit hoher Temperatur kosten viel.",
                     tipp="Normal verschmutzte Wäsche mit 30–40 °C bzw. Eco 40–60 waschen.",
                     quelle=V.WASCH_QUELLE, symbol="mdi:thermometer-water")
@@ -222,6 +238,8 @@ def analysieren(D: Daten) -> Bereich:
                 B.neu(
                     "geschirrspueler_energie", "hinweis", "Spülmaschine: viel Strom je Spülgang",
                     f"Im Mittel {de(kwh_je, 2)} kWh je Spülgang – im Eco-Programm sind 0,6–1,0 kWh üblich.",
+                    kosten=_mehr_je_lauf(kwh_je, 0.8, laeufe_jahr, p_bezug, "Spülgang"),
+                    kosten_kurz=kurz((kwh_je - 0.8) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
                     warum="Auto-, Intensiv- und Kurzprogramme heizen stärker auf.",
                     tipp="Eco-Programm wählen – es dauert länger, braucht aber am wenigsten.",
                     quelle=V.SPUEL_QUELLE, symbol="mdi:dishwasher-alert")
@@ -230,6 +248,8 @@ def analysieren(D: Daten) -> Bereich:
                     "trockner_energie", "hinweis", "Trockner: viel Strom je Trocknung",
                     f"Im Mittel {de(kwh_je, 2)} kWh je Trocknung – Wärmepumpentrockner brauchen etwa {de(V.KWH_JE_TROCKNUNG_WP[0], 1)}–"
                     f"{de(V.KWH_JE_TROCKNUNG_WP[1], 1)} kWh, Kondenstrockner um {de(V.KWH_JE_TROCKNUNG_KONDENS, 0)} kWh.",
+                    kosten=_mehr_je_lauf(kwh_je, sum(V.KWH_JE_TROCKNUNG_WP) / 2, laeufe_jahr, p_bezug, "Trocknung"),
+                    kosten_kurz=kurz((kwh_je - sum(V.KWH_JE_TROCKNUNG_WP) / 2) * laeufe_jahr * p_bezug, "Jahr", vorzeichen=True),
                     warum="Entweder ist es ein Kondens-/Ablufttrockner oder das Flusensieb/der Wärmetauscher ist zugesetzt.",
                     tipp="Flusensieb und Wärmetauscher reinigen; Wäsche vorher gut schleudern (1.400 U/min).",
                     quelle=V.TROCKNER_QUELLE, symbol="mdi:tumble-dryer-alert")
@@ -247,7 +267,7 @@ def analysieren(D: Daten) -> Bereich:
         if tag7 is not None:
             jahr = tag7 * 365
             B.kennzahl("kuehlschrank", "Kühlschrank je Tag", tag7, "kWh", 2, symbol="mdi:fridge-outline",
-                       vergleich=f"≈ {de(jahr, 0)} kWh/Jahr · effiziente Kühl-Gefrier-Kombi ≈ {de(V.KUEHL_EFFIZIENT, 0)}")
+                       vergleich=f"≈ {de(jahr, 0)} kWh ≈ {euro(jahr * p_bezug)} im Jahr · effiziente Kühl-Gefrier-Kombi ≈ {de(V.KUEHL_EFFIZIENT, 0)} kWh")
             B.kpi["kuehlschrank_tag"] = tag7
             if jahr > V.KUEHL_ALT:
                 ersparnis = (jahr - V.KUEHL_EFFIZIENT) * p_bezug
@@ -255,10 +275,13 @@ def analysieren(D: Daten) -> Bereich:
                     "kuehlschrank_hoch", "hinweis", "Kühlschrank braucht sehr viel Strom",
                     f"Hochgerechnet {de(jahr, 0)} kWh im Jahr. Eine effiziente Kühl-Gefrier-Kombination braucht rund "
                     f"{de(V.KUEHL_EFFIZIENT, 0)} kWh, selbst ein Altgerät von 2002 bis etwa {de(V.KUEHL_ALT, 0)} kWh.",
+                    kosten=f"≈ {euro(jahr * p_bezug)} im Jahr – ein effizientes Gerät ≈ {euro(V.KUEHL_EFFIZIENT * p_bezug)}, also "
+                    f"≈ {euro(ersparnis)} mehr ({ct(p_bezug)}).",
+                    kosten_kurz=kurz(ersparnis, "Jahr", vorzeichen=True),
                     warum="Mögliche Gründe: altes Gerät, undichte Türdichtung (Blatt Papier einklemmen – lässt es sich leicht "
                     "herausziehen, ist sie undicht), vereistes Gefrierfach, zu kalt eingestellt (7 °C bzw. −18 °C reichen), verdeckte "
                     "Lüftungsgitter, warmer Aufstellort – oder an der Messsteckdose hängt noch ein zweites Gerät.",
-                    tipp=f"Gegenüber einem effizienten Gerät wären das rund {de(ersparnis, 0)} € im Jahr – ein Neugerät rechnet sich oft "
+                    tipp="Erst Dichtung, Einstellung und Eis prüfen; ist das Gerät alt, rechnet sich ein effizientes Neugerät oft "
                     "nach wenigen Jahren.",
                     quelle=V.KUEHL_QUELLE,
                     werte={"kwh_jahr": jahr},
@@ -269,6 +292,8 @@ def analysieren(D: Daten) -> Bereich:
                     "kuehlschrank_mehr", "hinweis", "Kühlschrank braucht seit Kurzem mehr",
                     f"In den letzten 7 Tagen {de(tag7, 2)} kWh am Tag, in den Wochen davor {de(basis, 2)} kWh "
                     f"({prozent(tag7 / basis - 1, vorzeichen=True)}).",
+                    kosten=f"bleibt es so, ≈ {euro((tag7 - basis) * 365 * p_bezug)} mehr im Jahr ({ct(p_bezug)}).",
+                    kosten_kurz=kurz((tag7 - basis) * 365 * p_bezug, "Jahr", vorzeichen=True),
                     warum="Typisch: Tür öfter/länger offen oder nicht richtig zu, viel warmes Einkaufsgut, Eis im Gefrierfach, "
                     "wärmerer Raum oder Thermostat verstellt.",
                     tipp="Türdichtung und Einstellung prüfen, Gefrierfach abtauen.",
@@ -282,9 +307,16 @@ def analysieren(D: Daten) -> Bereich:
             else:
                 break
         if durchgehend >= 180:
+            laufend = mittel(z.delta for z in letzte[-durchgehend // 5:] if z.delta is not None) or 0.0  # kWh je 5 Minuten
+            tag_dauer = laufend * 12 * 24
+            mehr_tag = tag_dauer - (tag7 or 0.0)
             B.neu(
                 "kuehlschrank_dauerlauf", "warnung" if durchgehend >= 360 else "hinweis", "Kühlschrank läuft ununterbrochen",
                 f"Der Kompressor läuft seit etwa {durchgehend // 60} Stunden ohne Pause.",
+                kosten=f"läuft er so weiter, ≈ {euro(tag_dauer * p_bezug)} am Tag" + (
+                    f" statt sonst ≈ {euro(tag7 * p_bezug)} – also ≈ {euro(mehr_tag * p_bezug)} mehr" if tag7 else "")
+                + f" ({de(laufend * 12 * 1000, 0)} W Dauerlauf, {ct(p_bezug)}).",
+                kosten_kurz=kurz(mehr_tag * p_bezug, "Tag", vorzeichen=True) if tag7 else kurz(tag_dauer * p_bezug, "Tag"),
                 warum="Normal sind Pausen alle 20–60 Minuten. Dauerlauf heißt meist: Tür offen, Dichtung defekt, stark vereist oder Defekt.",
                 tipp="Tür und Dichtung prüfen. Läuft er weiter durch, Gerät abtauen bzw. Kundendienst.",
                 symbol="mdi:fridge-alert",
@@ -297,11 +329,14 @@ def analysieren(D: Daten) -> Bereich:
         if jetzt7 is None:
             continue
         B.kennzahl(f"weitere_{eid}", D.name(eid), jetzt7, "kWh/Tag", 2, symbol="mdi:power-socket-de",
-                   vergleich=f"vorher {de(vorher, 2)}" if vorher is not None else None)
+                   vergleich=f"≈ {euro(jetzt7 * 365 * p_bezug)} im Jahr" + (f" · vorher {de(vorher, 2)} kWh/Tag" if vorher is not None else ""))
         if vorher is not None and jetzt7 > vorher * 1.3 and jetzt7 - vorher >= 0.3:
             B.neu(
                 f"mehr_{eid}", "hinweis", f"{D.name(eid)} braucht mehr als sonst",
                 f"Zuletzt {de(jetzt7, 2)} kWh am Tag, in den Wochen davor {de(vorher, 2)} kWh.",
+                kosten=f"bleibt es so, ≈ {euro((jetzt7 - vorher) * 365 * p_bezug)} mehr im Jahr – insgesamt ≈ "
+                f"{euro(jetzt7 * 365 * p_bezug)} ({ct(p_bezug)}).",
+                kosten_kurz=kurz((jetzt7 - vorher) * 365 * p_bezug, "Jahr", vorzeichen=True),
                 warum="Ein Gerät, das plötzlich mehr braucht, läuft länger, steht auf einer anderen Stufe oder hat ein Problem.",
                 symbol="mdi:trending-up",
             )
@@ -309,6 +344,8 @@ def analysieren(D: Daten) -> Bereich:
             B.neu(
                 f"weniger_{eid}", "info", f"{D.name(eid)} braucht kaum noch Strom",
                 f"Zuletzt {de(jetzt7, 2)} kWh am Tag, vorher {de(vorher, 2)} kWh – ausgeschaltet oder saisonal?",
+                kosten=f"spart ≈ {euro((vorher - jetzt7) * 365 * p_bezug)} im Jahr gegenüber vorher ({ct(p_bezug)}).",
+                kosten_kurz=kurz((jetzt7 - vorher) * 365 * p_bezug, "Jahr", vorzeichen=True),
                 symbol="mdi:trending-down",
             )
     B.zusammenfassung = " · ".join(zusammenfassung) or "keine Großgeräte aktiv"

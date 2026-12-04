@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .basis import Bereich, Daten, aufzaehlung
 from .energie import pv_jetzt_kw
+from .kosten import KEINE
 
 KEY = "messwerte"
 
@@ -37,6 +38,7 @@ def analysieren(D: Daten) -> Bereich:
         B.neu(
             "nicht_verfuegbar", "hinweis", f"{len(fehlend)} Messwert{'e' if len(fehlend) > 1 else ''} gerade nicht verfügbar",
             aufzaehlung(sorted(set(fehlend))) + ".",
+            kosten=f"{KEINE} – betrifft nur die Genauigkeit der Analyse (auch der Kosten).",
             warum="Fehlende Werte machen einzelne Auswertungen ungenau; die Analyse lässt sie dann aus.",
             tipp="Gerät/Integration prüfen (Einstellungen → Geräte & Dienste).",
             symbol="mdi:lan-disconnect",
@@ -47,6 +49,7 @@ def analysieren(D: Daten) -> Bereich:
         B.neu(
             "anwesenheit", "info", "Anwesenheit teils unbekannt",
             f"Für {aufzaehlung(unbekannt)} kennt Home Assistant den Aufenthaltsort nicht.",
+            kosten=f"{KEINE}.",
             warum="Dann kann die Analyse nicht sicher sagen, ob niemand zu Hause ist (z. B. für „Licht an, obwohl niemand da“).",
             tipp="In der Companion-App bei diesen Handys den Standort freigeben bzw. die Person mit dem Handy verknüpfen.",
             symbol="mdi:account-question-outline",
@@ -58,6 +61,7 @@ def analysieren(D: Daten) -> Bereich:
         B.neu(
             "spruenge", "info", "Zähler mit unplausiblen Sprüngen",
             aufzaehlung([f"{D.name(e)} ({n}×)" for e, n in andere.items()]) + ".",
+            kosten="keine – betrifft nur die Auswertung.",
             warum="Negative oder riesige Sprünge (Neustart des Geräts, Übertragungsfehler) lässt die Analyse aus.",
             symbol="mdi:chart-timeline-variant-shimmer",
         )

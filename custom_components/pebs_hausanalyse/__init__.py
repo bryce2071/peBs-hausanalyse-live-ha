@@ -27,10 +27,13 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
+    ANTWORTEN,
     DIENST_ANALYSIEREN,
+    DIENST_ANTWORT,
     DIENST_AUSBLENDEN,
     DIENST_ERGEBNIS,
     DIENST_MESSUNG,
+    DIENST_VERLAUF,
     DOMAIN,
     KARTE_DATEI,
     KARTE_URL,
@@ -47,6 +50,20 @@ type HausanalyseConfigEntry = ConfigEntry[Hausanalyse]
 SCHEMA_MESSUNG = vol.Schema({vol.Required("aktion"): vol.In(MESSUNG_AKTIONEN)})
 SCHEMA_AUSBLENDEN = vol.Schema(
     {vol.Required("befund_id"): cv.string, vol.Optional("tage", default=7): vol.All(vol.Coerce(float), vol.Range(min=0, max=365))}
+)
+SCHEMA_ANTWORT = vol.Schema(
+    {
+        vol.Required("befund_id"): cv.string,
+        vol.Required("antwort"): vol.In(ANTWORTEN),
+        vol.Optional("notiz", default=""): cv.string,
+    }
+)
+SCHEMA_VERLAUF = vol.Schema(
+    {
+        vol.Optional("tage", default=14): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=400)),
+        vol.Optional("bereich"): cv.string,
+        vol.Optional("nur_beendet", default=False): cv.boolean,
+    }
 )
 
 
@@ -73,10 +90,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         a = _analyse(hass)
         return {"status": a.status, "ergebnis": a.ergebnis}
 
+    async def _beantworten(call: ServiceCall) -> ServiceResponse:
+        return await _analyse(hass).async_beantworten(call.data["befund_id"], call.data["antwort"], call.data.get("notiz"))
+
+    async def _verlauf(call: ServiceCall) -> ServiceResponse:
+        return _analyse(hass).verlauf(call.data.get("tage", 14), call.data.get("bereich"), bool(call.data.get("nur_beendet")))
+
     hass.services.async_register(DOMAIN, DIENST_ANALYSIEREN, _analysieren, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, DIENST_MESSUNG, _messung, schema=SCHEMA_MESSUNG, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, DIENST_AUSBLENDEN, _ausblenden, schema=SCHEMA_AUSBLENDEN)
     hass.services.async_register(DOMAIN, DIENST_ERGEBNIS, _ergebnis, supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, DIENST_VERLAUF, _verlauf, schema=SCHEMA_VERLAUF, supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, DIENST_ANTWORT, _beantworten, schema=SCHEMA_ANTWORT,
+                                 supports_response=SupportsResponse.OPTIONAL)
     return True
 
 
@@ -93,7 +119,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HausanalyseConfigEntry) 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HausanalyseConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    await entry.runtime_data.async_speichern()
+    return ok
 
 
 async def _optionen_geaendert(hass: HomeAssistant, entry: HausanalyseConfigEntry) -> None:

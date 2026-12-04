@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 
 from . import datenquellen
 from .analyse import messung, motor
+from .analyse import verlauf as befund_verlauf
 from .analyse.basis import Daten
 from .const import (
     ANALYSE_MINUTE,
@@ -49,8 +50,12 @@ class Hausanalyse:
         self.entry = entry
         self.opt: dict[str, Any] = {**STANDARD, **(entry.data or {}), **(entry.options or {})}
         self.speicher: Store[dict[str, Any]] = Store(hass, SPEICHER_VERSION, f"{DOMAIN}.{entry.entry_id}")
-        self.zustand: dict[str, Any] = {"messung": messung.neu(), "ausgeblendet": {}}
+        # Verlauf der Befunde mit allen Texten – eigene Datei, weil er mit der Zeit groß wird
+        self.verlauf_speicher: Store[dict[str, Any]] = Store(hass, SPEICHER_VERSION, f"{DOMAIN}.{entry.entry_id}.verlauf")
+        self.befund_verlauf: dict[str, Any] = befund_verlauf.neu()
+        self.zustand: dict[str, Any] = {"messung": messung.neu(), "ausgeblendet": {}, "antworten": {}}
         self.ergebnis: dict[str, Any] = {}
+        self._alle_befunde: list[dict[str, Any]] = []
         self.daten: dict[str, Any] = {}
         self.status: dict[str, Any] = {"zustand": "startet", "version": VERSION}
         self.letzte_meldung: str | None = None
@@ -77,6 +82,7 @@ class Hausanalyse:
         if isinstance(gespeichert, dict):
             self.zustand.update(gespeichert)
         self.zustand["messung"] = messung.gueltig(self.zustand.get("messung"))
+        self.befund_verlauf = befund_verlauf.gueltig(await self.verlauf_speicher.async_load())
         if self.zustand.get("test_temperatur"):
             self.opt["test_temperatur"] = self.zustand["test_temperatur"]
         self.daten.setdefault("fuehler", datenquellen.fuehler_suchen(self.hass, self.opt))
@@ -164,9 +170,9 @@ class Hausanalyse:
 
     def _daten(self) -> Daten:
         c = self.daten
-        ids = datenquellen.zustands_ids(self.opt, c.get("geschwister", {}), c.get("fuehler"))
+        ids = datenquellen.zustands_ids(self.opt, c.get("geschwister", {}), c.get("fuehler"), c.get("lampen"))
         meta = {"spruenge": c.get("spruenge", {}), "ausgeblendet": dict(self.zustand.get("ausgeblendet") or {}),
-                "fuehler": list(c.get("fuehler") or [])}
+                "antworten": dict(self.zustand.get("antworten") or {}), "fuehler": list(c.get("fuehler") or [])}
         return Daten(
             jetzt=dt_util.now(),
             cfg=dict(self.opt),
@@ -179,6 +185,7 @@ class Hausanalyse:
             bereiche=c.get("bereiche", {}),
             etagen=c.get("etagen", {}),
             geschwister=c.get("geschwister", {}),
+            lampen=c.get("lampen", {}),
             messung=self.zustand.get("messung") or messung.neu(),
             meta=meta,
         )
@@ -210,7 +217,17 @@ class Hausanalyse:
                 else:
                     await self._aktionen(messung.durchsetzen(D, z), z)
                 D.messung = self.zustand["messung"]
-                self.ergebnis = await self.hass.async_add_executor_job(motor.analysieren, D)
+                ergebnis = await self.hass.async_add_executor_job(motor.analysieren, D)
+                self._alle_befunde = ergebnis.pop("_alle", None) or []
+                erledigt = ergebnis.pop("_antworten_erledigt", None) or []
+                self.ergebnis = ergebnis
+                if erledigt:
+                    antworten = dict(self.zustand.get("antworten") or {})
+                    for bid in erledigt:
+                        antworten.pop(bid, None)
+                    self.zustand["antworten"] = antworten
+                    self._speichern()
+                self._verlauf_fortschreiben(voll)
                 dauer = (dt_util.utcnow() - start).total_seconds()
                 if voll:
                     self.status = {
@@ -229,6 +246,28 @@ class Hausanalyse:
                 self.status = {**self.status, "zustand": "fehler", "fehler": f"{type(err).__name__}: {err}"}
             async_dispatcher_send(self.hass, SIGNAL_NEU)
             return self.ergebnis
+
+    # ------------------------------------------------------------------ Verlauf der Befunde
+
+    def _verlauf_fortschreiben(self, voll: bool) -> None:
+        """Alle Befunde dieses Laufs in den Verlauf (auch ausgeblendete); gespeichert wird bei neuen/beendeten Einträgen
+        und stündlich."""
+        befunde = self._alle_befunde or [b for bereich in (self.ergebnis.get("bereiche") or {}).values()
+                                         for b in bereich.get("befunde") or []]
+        if befund_verlauf.fortschreiben(self.befund_verlauf, befunde, dt_util.now()) or voll:
+            self.verlauf_speicher.async_delay_save(lambda: self.befund_verlauf, 30)
+
+    def verlauf(self, tage: float = 14, bereich: str | None = None, nur_beendet: bool = False) -> dict[str, Any]:
+        """Gespeicherte Befunde der letzten Tage (für den Dienst und die Karte)."""
+        eintraege = befund_verlauf.abfragen(self.befund_verlauf, dt_util.now(), tage, bereich or None, nur_beendet)
+        alle = self.befund_verlauf.get("eintraege") or []
+        return {"eintraege": eintraege, "anzahl": len(eintraege), "gespeichert": len(alle),
+                "aeltester": min((e["seit"] for e in alle), default=None, key=lambda s: dt_util.parse_datetime(s) or dt_util.now())}
+
+    async def async_speichern(self) -> None:
+        """Beim Entladen sofort speichern (sonst gingen die letzten Sekunden verloren)."""
+        await self.verlauf_speicher.async_save(self.befund_verlauf)
+        await self.speicher.async_save(dict(self.zustand))
 
     def naechste_analyse(self) -> dt.datetime:
         jetzt = dt_util.now()
@@ -292,7 +331,39 @@ class Hausanalyse:
                                                 {"entity_id": eid, "value": a["wert"]}, blocking=True)
         _LOGGER.info("Messung: %s → %s", eid, a)
 
-    # ------------------------------------------------------------------ Befunde ausblenden
+    # ------------------------------------------------------------------ Befunde beantworten und ausblenden
+
+    def _befund(self, befund_id: str) -> dict[str, Any] | None:
+        for b in self._alle_befunde:
+            if b.get("id") == befund_id:
+                return b
+        for bereich in (self.ergebnis.get("bereiche") or {}).values():
+            for b in bereich.get("befunde") or []:
+                if b.get("id") == befund_id:
+                    return b
+        return None
+
+    async def async_beantworten(self, befund_id: str, antwort: str, notiz: str | None = None) -> dict[str, Any]:
+        """Antwort auf einen Befund: gewollt, geaendert, notiz (nur Text) oder zuruecksetzen."""
+        antworten = dict(self.zustand.get("antworten") or {})
+        if antwort == "zuruecksetzen":
+            antworten.pop(befund_id, None)
+        else:
+            befund = self._befund(befund_id) or {}
+            alt = antworten.get(befund_id) or {}
+            jetzt = dt_util.now()
+            antworten[befund_id] = {
+                "art": antwort if antwort != "notiz" else (alt.get("art") or "notiz"),
+                "notiz": str(notiz or "").strip()[:1000],
+                "zeit": jetzt.isoformat(),
+                "tag": jetzt.date().isoformat(),
+                "titel": befund.get("titel") or alt.get("titel") or "",
+                "text": befund.get("text") or alt.get("text") or "",
+            }
+        self.zustand["antworten"] = antworten
+        self._speichern()
+        await self.async_analysieren(f"Antwort {antwort}", voll=False)
+        return {"befund_id": befund_id, "antwort": antworten.get(befund_id)}
 
     async def async_ausblenden(self, befund_id: str, tage: float) -> None:
         aus = dict(self.zustand.get("ausgeblendet") or {})

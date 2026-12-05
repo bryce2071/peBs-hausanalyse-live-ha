@@ -172,7 +172,9 @@ async def vorschlaege(hass: HomeAssistant) -> dict[str, Any]:
             if not a.get("entity_id") and not any(w in name for w in KEINE_LAMPE):
                 anhaengen("lichter", eid)
         elif domain == "sensor":
-            if klasse == "temperature" and anlegefuehler(eintrag):
+            if getattr(eintrag, "platform", None) == "pebs_grundlast" and getattr(eintrag, "unique_id", "") == "pebs_grundlast_wert":
+                setzen("grundlast_quelle", eid)  # Grundlast aus der Integration peBs Grundlast
+            elif klasse == "temperature" and anlegefuehler(eintrag):
                 anhaengen("messfuehler", eid)  # Anlegefühler für die Heizkörper-Messung – kein Raumfühler
             elif eid.endswith("_produced_heating") and "today" not in eid:
                 setzen("wp_waerme_heizen", eid)

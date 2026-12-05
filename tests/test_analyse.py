@@ -491,3 +491,40 @@ def test_abbrechen_stellt_zurueck():
     assert {"art": "schalter", "entity_id": "switch.ts_wz", "an": True} in wieder
     assert {"art": "solltemp", "entity_id": "climate.h4", "wert": 21.0} in wieder
     assert messung.ansicht(D, z)["knoepfe"][0]["aktion"] == "starten"
+
+
+def _kennzahl(ergebnis, key):
+    for bereich in ergebnis["bereiche"].values() if isinstance(ergebnis.get("bereiche"), dict) else ergebnis.get("bereiche", []):
+        for k in bereich.get("kennzahlen", []):
+            if k["key"] == key:
+                return k
+    return None
+
+
+def test_grundlast_aus_peBs_grundlast():
+    """Mit eingestellter Integration peBs Grundlast gilt deren geprüfter Wert – samt bekannten Geräten im Befund."""
+    D = hausdaten.bauen(cfg={"grundlast_quelle": "sensor.grundlast"})
+    D.zustaende["sensor.grundlast"] = Zustand("392.3", {
+        "qualitaet": "gut", "vorher_w": 380.0, "unbekannt_w": 250.0,
+        "bekannte_geraete": {"NAS": 19.0, "Kühlschrank": 94.0, "Aquarium": 29.0},
+    })
+    alles = motor.analysieren(D)
+    k = _kennzahl(alles, "grundlast")
+    assert k and k["wert"] == pytest.approx(392.3)
+    hoch = next(b for b in alles["befunde"] if b["id"] == "strom.grundlast_hoch")
+    assert "Kühlschrank 94 W, Aquarium 29 W und NAS 19 W" in hoch["warum"] and "unbekannt bleiben ≈ 250 W" in hoch["warum"]
+
+
+def test_grundlast_messung_unsicher():
+    D = hausdaten.bauen(cfg={"grundlast_quelle": "sensor.grundlast"})
+    D.zustaende["sensor.grundlast"] = Zustand("unknown", {
+        "qualitaet": "keine_leistung", "hinweis": "FRITZ meldet fast keine Leistung … PIN …"})
+    alles = motor.analysieren(D)
+    b = next(b for b in alles["befunde"] if b["id"] == "strom.grundlast_messung")
+    assert b["stufe"] == "hinweis" and "PIN" in b["text"]
+    assert not any(x["id"] in ("strom.grundlast_hoch", "strom.grundlast_gestiegen") for x in alles["befunde"])
+    k = _kennzahl(alles, "grundlast")
+    assert k and k["text"] == "unsicher"
+    D.zustaende["sensor.grundlast"] = Zustand("unknown", {"qualitaet": "wenig_daten"})
+    alles = motor.analysieren(D)
+    assert "strom.grundlast_messung" not in ids(alles)

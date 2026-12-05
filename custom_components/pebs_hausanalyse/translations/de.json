@@ -134,6 +134,7 @@
           "netz_bezug": "Netzbezug (Zähler)",
           "netz_einspeisung": "Einspeisung (Zähler)",
           "netz_leistung": "Netzleistung jetzt",
+          "grundlast_quelle": "Grundlast aus peBs Grundlast",
           "pv_energie": "PV-Erzeugung (Zähler)",
           "pv_leistung": "PV-Leistung jetzt",
           "pv_prognose_heute": "PV-Prognose heute",
@@ -146,7 +147,8 @@
         },
         "data_description": {
           "pv_energie": "Je Wechselrichter einer – dann vergleicht die Analyse sie untereinander.",
-          "akku_kapazitaet": "In kWh."
+          "akku_kapazitaet": "In kWh.",
+          "grundlast_quelle": "Sensor der Integration peBs Grundlast (sensor.grundlast). Dann nimmt die Analyse deren geprüften Wert statt der eigenen Nachtrechnung – und meldet, wenn die Messung unsicher ist."
         }
       },
       "mobilitaet": {

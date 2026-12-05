@@ -8,7 +8,7 @@ from typing import Any
 DOMAIN = "pebs_hausanalyse"
 NAME = "peBs Hausanalyse Live"
 GERAET = "Hausanalyse Live"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 REPO = "https://github.com/bryce2071/peBs-hausanalyse-live-ha"
 
 # Karte (wird von der Integration ausgeliefert und auf allen Dashboards geladen)
@@ -112,6 +112,7 @@ ABSCHNITTE: dict[str, tuple[Feld, ...]] = {
         Feld("netz_bezug", "entitaet", ("sensor",), ENERGIE),
         Feld("netz_einspeisung", "entitaet", ("sensor",), ENERGIE),
         Feld("netz_leistung", "entitaet", ("sensor",), ("power",)),
+        Feld("grundlast_quelle", "entitaet", ("sensor",), ("power",)),
         Feld("pv_energie", "entitaeten", ("sensor",), ENERGIE),
         Feld("pv_leistung", "entitaeten", ("sensor",), ("power",)),
         Feld("pv_prognose_heute", "entitaet", ("sensor",)),

@@ -111,6 +111,7 @@
           "netz_bezug": "Grid import",
           "netz_einspeisung": "Grid export",
           "netz_leistung": "Grid power",
+          "grundlast_quelle": "Base load from peBs Grundlast",
           "pv_energie": "PV production",
           "pv_leistung": "PV power",
           "pv_prognose_heute": "PV forecast today",
@@ -122,7 +123,8 @@
           "akku_kapazitaet": "Battery capacity"
         },
         "data_description": {
-          "akku_kapazitaet": "kWh"
+          "akku_kapazitaet": "kWh",
+          "grundlast_quelle": "Sensor of the peBs Grundlast integration (sensor.grundlast). The analysis then uses its verified value instead of its own night calculation and reports when the measurement is uncertain."
         }
       },
       "mobilitaet": {

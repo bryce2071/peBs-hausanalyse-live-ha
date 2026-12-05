@@ -292,49 +292,26 @@ def analysieren(D: Daten) -> Bereich:
                 symbol="mdi:scale-balance",
             )
 
-    # --- Grundlast: nachts 1–5 Uhr, ohne WP und Wallbox
-    def nacht_minimum(tag: dt.date) -> float | None:
-        s = D.tagesbeginn(tag)
-        laden = ladestunden(D, s, s + dt.timedelta(hours=6)) or set()
-        werte = []
-        for h in range(1, 5):
-            a = s + dt.timedelta(hours=h)
-            if a in laden:
-                continue  # Ladezähler buchen oft erst am Ende – die Stunde wäre verfälscht
-            werte.append(haushalt(D, a, a + dt.timedelta(hours=1)))
-        werte = [w for w in werte if w is not None and w >= 0]
-        return min(werte) * 1000 if werte else None
+    # --- Grundlast: geprüfter Wert aus peBs Grundlast – sonst eigene Rechnung nachts 1–5 Uhr ohne WP und Wallbox
+    if D.c("grundlast_quelle"):
+        grundlast_aus_integration(D, B, D.c("grundlast_quelle"), p_bezug)
+    else:
+        def nacht_minimum(tag: dt.date) -> float | None:
+            s = D.tagesbeginn(tag)
+            laden = ladestunden(D, s, s + dt.timedelta(hours=6)) or set()
+            werte = []
+            for h in range(1, 5):
+                a = s + dt.timedelta(hours=h)
+                if a in laden:
+                    continue  # Ladezähler buchen oft erst am Ende – die Stunde wäre verfälscht
+                werte.append(haushalt(D, a, a + dt.timedelta(hours=1)))
+            werte = [w for w in werte if w is not None and w >= 0]
+            return min(werte) * 1000 if werte else None
 
-    jetzt_nacht = median_oder_none(nacht_minimum(D.heute - dt.timedelta(days=i)) for i in range(0, 7))
-    frueher = median_oder_none(nacht_minimum(D.heute - dt.timedelta(days=i)) for i in range(7, 29))
-    if jetzt_nacht is not None:
-        kwh_jahr = jetzt_nacht * 8.76
-        B.kennzahl("grundlast", "Grundlast nachts", jetzt_nacht, "W", 0, symbol="mdi:power-plug-outline",
-                   vergleich=f"≈ {de(kwh_jahr, 0)} kWh ≈ {euro(kwh_jahr * p_bezug)} im Jahr" + (f", vorher {de(frueher, 0)} W" if frueher else ""))
-        B.kpi["grundlast"] = jetzt_nacht
-        if frueher is not None and jetzt_nacht > frueher * 1.3 and jetzt_nacht - frueher >= 40:
-            mehr = jetzt_nacht - frueher
-            B.neu(
-                "grundlast_gestiegen", "hinweis", "Grundlast ist gestiegen",
-                f"Nachts laufen jetzt dauerhaft rund {de(jetzt_nacht, 0)} W, in den Wochen davor {de(frueher, 0)} W.",
-                kosten=f"{de(mehr, 0)} W mehr rund um die Uhr sind ≈ {de(mehr * 8.76, 0)} kWh bzw. ≈ {euro(mehr * 8.76 * p_bezug)} "
-                f"mehr im Jahr ({ct(p_bezug)}); die ganze Grundlast kostet ≈ {euro(kwh_jahr * p_bezug)} im Jahr.",
-                kosten_kurz=kurz(mehr * 8.76 * p_bezug, "Jahr", vorzeichen=True),
-                warum="Meist ist ein Gerät dazugekommen oder hängt fest (Heizlüfter, Pumpe, Ladegerät, Rechner).",
-                tipp="Nachts schauen, welche Steckdosen/Geräte Leistung zeigen; Messsteckdosen helfen.",
-                symbol="mdi:sleep",
-            )
-        elif jetzt_nacht >= 250:
-            B.neu(
-                "grundlast_hoch", "info", "Grundlast eher hoch",
-                f"Nachts laufen dauerhaft rund {de(jetzt_nacht, 0)} W (≈ {de(kwh_jahr, 0)} kWh/Jahr).",
-                kosten=f"≈ {euro(kwh_jahr * p_bezug)} im Jahr, wenn alles aus dem Netz kommt ({ct(p_bezug)}) – tagsüber deckt die PV "
-                f"einen Teil. Jede 10 W weniger sparen ≈ {euro(10 * 8.76 * p_bezug)} im Jahr.",
-                kosten_kurz=kurz(kwh_jahr * p_bezug, "Jahr"),
-                warum="Dauerverbraucher wie NAS, Aquarium, Router, Kühlgeräte und Standby summieren sich.",
-                tipp="Geräte, die nachts nicht gebraucht werden, mit Zeitschaltung oder Steckerleiste abschalten.",
-                symbol="mdi:power-sleep",
-            )
+        jetzt_nacht = median_oder_none(nacht_minimum(D.heute - dt.timedelta(days=i)) for i in range(0, 7))
+        frueher = median_oder_none(nacht_minimum(D.heute - dt.timedelta(days=i)) for i in range(7, 29))
+        if jetzt_nacht is not None:
+            grundlast_befunde(B, jetzt_nacht, frueher, p_bezug)
 
     teile_z = []
     if heute is not None:
@@ -375,3 +352,71 @@ def analysieren(D: Daten) -> Bereich:
             )
             B.extra["rest_mit_isg"] = rest_mit_isg
     return B
+
+
+def grundlast_befunde(B: Bereich, wert: float, frueher: float | None, p_bezug: float, bekannt: str = "") -> None:
+    """Kennzahl „Grundlast nachts“ und die Befunde „gestiegen“ bzw. „eher hoch“."""
+    kwh_jahr = wert * 8.76
+    B.kennzahl("grundlast", "Grundlast nachts", wert, "W", 0, symbol="mdi:power-plug-outline",
+               vergleich=f"≈ {de(kwh_jahr, 0)} kWh ≈ {euro(kwh_jahr * p_bezug)} im Jahr" + (f", vorher {de(frueher, 0)} W" if frueher else ""))
+    B.kpi["grundlast"] = wert
+    if frueher is not None and wert > frueher * 1.3 and wert - frueher >= 40:
+        mehr = wert - frueher
+        B.neu(
+            "grundlast_gestiegen", "hinweis", "Grundlast ist gestiegen",
+            f"Nachts laufen jetzt dauerhaft rund {de(wert, 0)} W, in den Wochen davor {de(frueher, 0)} W.",
+            kosten=f"{de(mehr, 0)} W mehr rund um die Uhr sind ≈ {de(mehr * 8.76, 0)} kWh bzw. ≈ {euro(mehr * 8.76 * p_bezug)} "
+            f"mehr im Jahr ({ct(p_bezug)}); die ganze Grundlast kostet ≈ {euro(kwh_jahr * p_bezug)} im Jahr.",
+            kosten_kurz=kurz(mehr * 8.76 * p_bezug, "Jahr", vorzeichen=True),
+            warum="Meist ist ein Gerät dazugekommen oder hängt fest (Heizlüfter, Pumpe, Ladegerät, Rechner)." + bekannt,
+            tipp="Nachts schauen, welche Steckdosen/Geräte Leistung zeigen; Messsteckdosen helfen.",
+            symbol="mdi:sleep",
+        )
+    elif wert >= 250:
+        B.neu(
+            "grundlast_hoch", "info", "Grundlast eher hoch",
+            f"Nachts laufen dauerhaft rund {de(wert, 0)} W (≈ {de(kwh_jahr, 0)} kWh/Jahr).",
+            kosten=f"≈ {euro(kwh_jahr * p_bezug)} im Jahr, wenn alles aus dem Netz kommt ({ct(p_bezug)}) – tagsüber deckt die PV "
+            f"einen Teil. Jede 10 W weniger sparen ≈ {euro(10 * 8.76 * p_bezug)} im Jahr.",
+            kosten_kurz=kurz(kwh_jahr * p_bezug, "Jahr"),
+            warum="Dauerverbraucher wie NAS, Aquarium, Router, Kühlgeräte und Standby summieren sich." + bekannt,
+            tipp="Geräte, die nachts nicht gebraucht werden, mit Zeitschaltung oder Steckerleiste abschalten.",
+            symbol="mdi:power-sleep",
+        )
+
+
+UNSICHER = ("unplausibel", "keine_leistung", "keine_daten")
+
+
+def grundlast_aus_integration(D: Daten, B: Bereich, eid: str, p_bezug: float) -> None:
+    """Grundlast aus peBs Grundlast: deren Wert ist gegen den offiziellen Zähler geprüft. Ohne Wert sagen, warum."""
+    wert = D.wert(eid)
+    qualitaet = str(D.attr(eid, "qualitaet") or "")
+    hinweis_text = str(D.attr(eid, "hinweis") or "")
+    if wert is not None:
+        vorher = D.attr(eid, "vorher_w")
+        bekannt = D.attr(eid, "bekannte_geraete") or {}
+        teile = [f"{name} {de(w, 0)} W" for name, w in sorted(bekannt.items(), key=lambda x: -(x[1] or 0)) if w is not None]
+        unbekannt = D.attr(eid, "unbekannt_w")
+        bekannt_text = ""
+        if teile:
+            bekannt_text = f" Einzeln gemessen: {aufzaehlung(teile)}"
+            bekannt_text += f"; unbekannt bleiben ≈ {de(unbekannt, 0)} W." if unbekannt is not None else "."
+        grundlast_befunde(B, wert, float(vorher) if isinstance(vorher, (int, float)) else None, p_bezug, bekannt_text)
+        return
+    if qualitaet in UNSICHER:
+        B.kennzahl("grundlast", "Grundlast nachts", None, "W", 0, text="unsicher", symbol="mdi:power-plug-outline",
+                   vergleich="Messquelle nicht plausibel")
+        B.kpi["grundlast"] = None
+        B.neu(
+            "grundlast_messung", "hinweis", "Grundlast: Messung unsicher",
+            hinweis_text or "peBs Grundlast kann die Grundlast gerade nicht zuverlässig messen.",
+            kosten=NUR_AUSWERTUNG + ".",
+            warum="peBs Grundlast prüft jede Messquelle gegen den offiziellen Zähler. Misst sie falsch, zeigt sie lieber keinen Wert als einen falschen.",
+            tipp="Am offiziellen Zähler die PIN eingeben („PIN oFF“, „InF on“) oder die Stromwandler vom Elektriker prüfen lassen – danach erscheint der Wert von selbst.",
+            symbol="mdi:alert-decagram-outline",
+        )
+    else:
+        B.kennzahl("grundlast", "Grundlast nachts", None, "W", 0, text="–", symbol="mdi:power-plug-outline",
+                   vergleich="noch zu wenig ruhige Nächte" if qualitaet == "wenig_daten" else "noch keine Auswertung")
+

@@ -92,7 +92,7 @@ def _teile(text: str) -> set[str]:
 
 
 def _passt(a: str, b: str) -> bool:
-    """Gehören zwei Raumnamen zusammen? („Flur/Eingang“ ↔ „Eingang“, aber nicht „Emmas Zimmer“ ↔ „Saras Zimmer“)."""
+    """Gehören zwei Raumnamen zusammen? („Flur/Eingang“ ↔ „Eingang“, aber nicht „Emilys Zimmer“ ↔ „Sannes Zimmer“)."""
     a, b = (a or "").lower().strip(), (b or "").lower().strip()
     if not a or not b:
         return False

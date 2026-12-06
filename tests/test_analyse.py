@@ -63,7 +63,7 @@ def test_gesamtanalyse_findet_typische_auffaelligkeiten():
         "waermepumpe.messung_plausibel",
         "waermepumpe.vorlauf_hoch",
         "waermepumpe.leistung_negativ",
-        "heizung.ziel_hoch_Emmas Zimmer",
+        "heizung.ziel_hoch_Emilys Zimmer",
         "heizung.batterie_climate.h3",
         "geraete.kuehlschrank_hoch",
         "geraete.kuehlschrank_dauerlauf",
@@ -74,10 +74,10 @@ def test_gesamtanalyse_findet_typische_auffaelligkeiten():
     assert erwartet <= gefunden, erwartet - gefunden
     assert erg["status"] == "warnung"
     assert not [b for b in erg["befunde"] if b["titel"] == "Analyse fehlgeschlagen"]
-    # Emmas Ziel von 26 °C ist unrealistisch hoch → kein „zu kalt“, sondern „Ziel gewollt?“ mit dem Ist-Wert
-    assert "heizung.kalt_Emmas Zimmer" not in gefunden
-    emma = next(b for b in erg["befunde"] if b["id"] == "heizung.ziel_hoch_Emmas Zimmer")
-    assert emma["stufe"] == "hinweis" and "Erreicht werden gerade" in emma["text"]
+    # Emilys Ziel von 26 °C ist unrealistisch hoch → kein „zu kalt“, sondern „Ziel gewollt?“ mit dem Ist-Wert
+    assert "heizung.kalt_Emilys Zimmer" not in gefunden
+    emily = next(b for b in erg["befunde"] if b["id"] == "heizung.ziel_hoch_Emilys Zimmer")
+    assert emily["stufe"] == "hinweis" and "Erreicht werden gerade" in emily["text"]
     plaus = next(b for b in erg["befunde"] if b["id"] == "waermepumpe.messung_plausibel")
     assert "zeigt also zu viel an" in plaus["warum"] and "unrealistisch" in plaus["warum"]
     assert "Tagen ohne Autoladen" in plaus["warum"]
@@ -208,11 +208,11 @@ def test_sonnenstrom_ueberschuss_zaehlt_nur_einmal():
 def _sieben_thermostate():
     D = hausdaten.bauen(cfg={
         "thermostate": ["climate.h1", "climate.h2", "climate.h3", "climate.h4", "climate.h5", "climate.h6", "climate.h7"],
-        "raumfuehler": ["sensor.tl_wz", "sensor.tl_bad", "sensor.tl_dg", "sensor.tl_emma", "sensor.tl_party"],
+        "raumfuehler": ["sensor.tl_wz", "sensor.tl_bad", "sensor.tl_dg", "sensor.tl_emily", "sensor.tl_party"],
     })
-    D.bereiche.update({"climate.h2": "DG-Pit", "climate.h4": "Wohnzimmer", "climate.h5": "Küche", "climate.h7": "Wohnzimmer",
-                       "sensor.tl_bad": "Bad", "sensor.tl_dg": "DG-Pit"})
-    namen = {"climate.h2": "H2 DG-Pit", "climate.h4": "H4 TV", "climate.h5": "H5 Küche", "climate.h7": "H7 Esstisch links"}
+    D.bereiche.update({"climate.h2": "DG-Pia", "climate.h4": "Wohnzimmer", "climate.h5": "Küche", "climate.h7": "Wohnzimmer",
+                       "sensor.tl_bad": "Bad", "sensor.tl_dg": "DG-Pia"})
+    namen = {"climate.h2": "H2 DG-Pia", "climate.h4": "H4 TV", "climate.h5": "H5 Küche", "climate.h7": "H7 Esstisch links"}
     for t, name in namen.items():
         D.zustaende[t] = Zustand("heat", {"temperature": 21.0, "current_temperature": 21.0, "friendly_name": name})
     return D
@@ -223,7 +223,7 @@ def test_heizkoerper_namen_ohne_codes():
     namen = {h["trv"]: h["name"] for h in messung.heizkoerper_liste(D) if h.get("trv")}
     assert namen["climate.h3"] == "Wohnzimmer – Esstisch rechts"
     assert namen["climate.h4"] == "Wohnzimmer – TV"
-    assert namen["climate.h2"] == "DG-Pit"
+    assert namen["climate.h2"] == "DG-Pia"
     D.zustaende["climate.h4"] = Zustand("heat", {"friendly_name": "H4"})
     D.zustaende["climate.h7"] = Zustand("heat", {"friendly_name": "Wohnzimmer Fenster"})
     namen = {h["trv"]: h["name"] for h in messung.heizkoerper_liste(D) if h.get("trv")}
@@ -239,7 +239,7 @@ def _mit_fuehlern(D):
     for f in FUEHLER:
         D.zustaende[f] = Zustand("20.0", {"friendly_name": f"SNZB {f[-1]}", "unit_of_measurement": "°C"})
     D.bereiche["switch.ts_wz"] = "Wohnzimmer"
-    D.bereiche["switch.ts_emma"] = "Emmas Zimmer"
+    D.bereiche["switch.ts_emily"] = "Emilys Zimmer"
     return D
 
 
@@ -266,11 +266,11 @@ def test_plan_flurtest_und_rundgang():
     gemessen = {p["hk"] for r in rund for p in r["positionen"]}
     # alle übrigen Heizkörper, aber nicht der Kellerflur („aus“) und nicht doppelt Flur/Wohnzimmer
     assert "Flur im Keller" not in gemessen and "Flur/Eingang" not in gemessen
-    assert {"Bad", "Corinnas Zimmer", "Saras Zimmer", "Kellerraum", "Gäste-WC"} <= gemessen
+    assert {"Bad", "Coras Zimmer", "Sannes Zimmer", "Kellerraum", "Gäste-WC"} <= gemessen
     assert all(len({p["hk"] for p in r["positionen"] if p["seite"] != "LUFT"}) <= 3 for r in rund)
     # ein Fühler misst die Raumluft in einem Raum ohne Raumfühler
     luft = [p for r in rund for p in r["positionen"] if p["seite"] == "LUFT"]
-    assert luft and all(p["hk"] in ("Corinnas Zimmer", "Saras Zimmer", "Kellerraum", "Gäste-WC") for p in luft)
+    assert luft and all(p["hk"] in ("Coras Zimmer", "Sannes Zimmer", "Kellerraum", "Gäste-WC") for p in luft)
 
 
 def _fuehler_setzen(D, anzahl):
@@ -360,7 +360,7 @@ def test_flurtest_ablauf_und_ergebnis():
     trvs = {a["entity_id"] for a in akt if a["art"] == "solltemp"}
     assert trvs == {"climate.h3", "climate.h4", "climate.h7"} and all(a["wert"] == 24.0 for a in akt if a["art"] == "solltemp")
     assert {"art": "schalter", "entity_id": "switch.ts_wz", "an": False} in akt
-    assert "switch.ts_emma" not in {a["entity_id"] for a in akt}
+    assert "switch.ts_emily" not in {a["entity_id"] for a in akt}
     # Durchsetzen: Thermostat steht noch auf 22 °C → zurück auf 24 °C
     assert {"art": "solltemp", "entity_id": "climate.h3", "wert": 24.0} in messung.durchsetzen(D, z)
 

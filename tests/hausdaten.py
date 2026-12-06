@@ -1,7 +1,7 @@
-"""Synthetische Daten eines Hauses wie bei Peter: Wärmepumpe, 3 Thermostate, PV mit zwei Wechselrichtern, Akku,
+"""Synthetische Daten eines Beispielhauses: Wärmepumpe, 3 Thermostate, PV mit zwei Wechselrichtern, Akku,
 Wallbox mit E-Auto, Kühlschrank, Waschmaschine, Trockner, Spülmaschine, Lampen und Fenster.
 
-Die Werte sind so gewählt, dass bestimmte Befunde ausgelöst werden (z. B. Kühlschrank braucht sehr viel, Emma hat
+Die Werte sind so gewählt, dass bestimmte Befunde ausgelöst werden (z. B. Kühlschrank braucht sehr viel, Emily hat
 26 °C als Ziel, die zwei Strommessungen der Wärmepumpe passen nicht zusammen).
 """
 
@@ -30,28 +30,28 @@ CFG = {
     "wp_ww_betrieb": "binary_sensor.ww_betrieb", "wp_fehler": "binary_sensor.wp_fehler", "wp_sperre": "binary_sensor.sperre",
     "heizkurve": "number.heizkurve", "wp_luft": True,
     "thermostate": ["climate.h1", "climate.h3", "climate.h6"],
-    "raumfuehler": ["sensor.tl_wz", "sensor.tl_emma", "sensor.tl_party"],
-    "raumregler": ["climate.ts_wz", "climate.ts_emma"],
-    "regler_schalter": ["switch.ts_wz", "switch.ts_emma"],
-    "fenster": ["binary_sensor.k9_emma", "binary_sensor.k1_party"],
-    "heizkoerper_ohne": "Bad\nCorinnas Zimmer\nSaras Zimmer\nFlur/Eingang\nKellerraum | KG\nGäste-WC | EG\nFlur im Keller | KG | aus",
+    "raumfuehler": ["sensor.tl_wz", "sensor.tl_emily", "sensor.tl_party"],
+    "raumregler": ["climate.ts_wz", "climate.ts_emily"],
+    "regler_schalter": ["switch.ts_wz", "switch.ts_emily"],
+    "fenster": ["binary_sensor.k9_emily", "binary_sensor.k1_party"],
+    "heizkoerper_ohne": "Bad\nCoras Zimmer\nSannes Zimmer\nFlur/Eingang\nKellerraum | KG\nGäste-WC | EG\nFlur im Keller | KG | aus",
     "messtemperatur": 21.0,
     "wallbox_energie": "sensor.wallbox", "wallbox_leistung": "sensor.wallbox_kw", "auto_name": "MG ZS EV",
     "auto_soc": "sensor.auto_soc", "auto_km": "sensor.auto_km", "auto_ladegrenze": "sensor.auto_grenze",
     "kuehlschrank": "sensor.kuehl", "waschmaschine": "sensor.wasch", "trockner": "sensor.trockner",
     "geschirrspueler": "sensor.spuel", "weitere_geraete": ["sensor.nas"],
-    "lichter": ["light.esstisch", "light.stehlampe"], "personen_entitaeten": ["person.peter", "person.emma"],
+    "lichter": ["light.esstisch", "light.stehlampe"], "personen_entitaeten": ["person.pia", "person.emily"],
     "strompreis": 0.35, "einspeiseverguetung": 0.08,
 }
 
 BEREICHE = {
-    "climate.h1": "Partyraum", "climate.h3": "Wohnzimmer", "climate.h6": "Emmas Zimmer",
-    "climate.ts_wz": "Wohnzimmer", "climate.ts_emma": "Emmas Zimmer",
-    "sensor.tl_wz": "Wohnzimmer", "sensor.tl_emma": "Emmas Zimmer", "sensor.tl_party": "Partyraum",
-    "binary_sensor.k9_emma": "Emmas Zimmer", "binary_sensor.k1_party": "Partyraum",
+    "climate.h1": "Partyraum", "climate.h3": "Wohnzimmer", "climate.h6": "Emilys Zimmer",
+    "climate.ts_wz": "Wohnzimmer", "climate.ts_emily": "Emilys Zimmer",
+    "sensor.tl_wz": "Wohnzimmer", "sensor.tl_emily": "Emilys Zimmer", "sensor.tl_party": "Partyraum",
+    "binary_sensor.k9_emily": "Emilys Zimmer", "binary_sensor.k1_party": "Partyraum",
 }
 ETAGEN = {"Partyraum": -1, "Werkstatt": -1, "Geräteraum": -1, "Eingang": 0, "Küche": 0, "Wohnzimmer": 0, "Bad": 1,
-          "Corinnas Zimmer": 1, "Emmas Zimmer": 1, "Saras Zimmer": 1, "DG-Pit": 2}
+          "Coras Zimmer": 1, "Emilys Zimmer": 1, "Sannes Zimmer": 1, "DG-Pia": 2}
 GESCHWISTER = {
     "climate.h1": {"temp": "sensor.h1_temp", "komfort": "sensor.h1_komfort", "batterie": "sensor.h1_batt"},
     "climate.h3": {"temp": "sensor.h3_temp", "komfort": "sensor.h3_komfort", "batterie": "sensor.h3_batt"},
@@ -126,7 +126,7 @@ def bauen(**aenderungen) -> Daten:
         add("sensor.hk_soll", t, mittel=soll)
         add("sensor.hk_ist", t, mittel=soll + 1)
         add("sensor.tl_wz", t, mittel=22.6)
-        add("sensor.tl_emma", t, mittel=21.2)
+        add("sensor.tl_emily", t, mittel=21.2)
         add("sensor.tl_party", t, mittel=21.5)
         add("sensor.h1_temp", t, mittel=23.5)
         add("sensor.h3_temp", t, mittel=23.0)
@@ -187,11 +187,11 @@ def bauen(**aenderungen) -> Daten:
     verlauf["light.esstisch"] = [p for p in verlauf["light.esstisch"] if p[0] <= JETZT]
     verlauf["light.stehlampe"] = [(JETZT - dt.timedelta(days=16), "off", None), (JETZT - dt.timedelta(hours=30), "on", None)]
     g = dt.datetime.combine(JETZT.date() - dt.timedelta(days=1), dt.time(9), tzinfo=TZ)
-    verlauf["binary_sensor.k9_emma"] = [(JETZT - dt.timedelta(days=36), "off", None), (g, "on", None), (g + dt.timedelta(hours=3), "off", None)]
+    verlauf["binary_sensor.k9_emily"] = [(JETZT - dt.timedelta(days=36), "off", None), (g, "on", None), (g + dt.timedelta(hours=3), "off", None)]
     for trv, soll in (("climate.h1", 21.0), ("climate.h3", 22.0), ("climate.h6", 28.0)):
         verlauf[trv] = [(JETZT - dt.timedelta(days=10), "heat", {"temperature": soll, "current_temperature": 22.0})]
     verlauf["climate.ts_wz"] = [(JETZT - dt.timedelta(days=10), "heat", {"temperature": 21.5})]
-    verlauf["climate.ts_emma"] = [(JETZT - dt.timedelta(days=10), "heat", {"temperature": 26.0})]
+    verlauf["climate.ts_emily"] = [(JETZT - dt.timedelta(days=10), "heat", {"temperature": 26.0})]
     D.verlauf = verlauf
 
     seit = JETZT - dt.timedelta(hours=3)
@@ -209,23 +209,23 @@ def bauen(**aenderungen) -> Daten:
         "sensor.ww_soll": ("41", {}),
         "climate.h1": ("heat", {"temperature": 22.0, "current_temperature": 23.5, "friendly_name": "H1 Keller"}),
         "climate.h3": ("heat", {"temperature": 22.0, "current_temperature": 23.0, "friendly_name": "H3 Esstisch rechts"}),
-        "climate.h6": ("heat", {"temperature": 28.0, "current_temperature": 21.5, "friendly_name": "H6 Emma"}),
+        "climate.h6": ("heat", {"temperature": 28.0, "current_temperature": 21.5, "friendly_name": "H6 Emily"}),
         "climate.ts_wz": ("heat", {"temperature": 21.5, "current_temperature": 22.5, "trv_setpoint": 22.0, "friendly_name": "WZ TS"}),
-        "climate.ts_emma": ("heat", {"temperature": 26.0, "current_temperature": 21.2, "trv_setpoint": 28.0, "friendly_name": "Emma TS"}),
+        "climate.ts_emily": ("heat", {"temperature": 26.0, "current_temperature": 21.2, "trv_setpoint": 28.0, "friendly_name": "Emily TS"}),
         "switch.ts_wz": ("on", {"friendly_name": "WZ TS Aktive Steuerung"}),
-        "switch.ts_emma": ("on", {"friendly_name": "Emma TS Aktive Steuerung"}),
+        "switch.ts_emily": ("on", {"friendly_name": "Emily TS Aktive Steuerung"}),
         "sensor.tl_wz": ("22.47", {"friendly_name": "TL2 WZ Temperatur"}),
-        "sensor.tl_emma": ("21.27", {"friendly_name": "TL11 Emma Temperatur"}),
+        "sensor.tl_emily": ("21.27", {"friendly_name": "TL11 Emily Temperatur"}),
         "sensor.tl_party": ("21.6", {"friendly_name": "TL12 Partyraum Temperatur"}),
         "sensor.h1_temp": ("23.5", {}), "sensor.h3_temp": ("23.0", {}), "sensor.h6_temp": ("21.5", {}),
         "sensor.h1_komfort": ("21.0", {}), "sensor.h3_komfort": ("127.0", {}), "sensor.h6_komfort": ("127.0", {}),
         "sensor.h1_batt": ("80", {}), "sensor.h3_batt": ("15", {}), "sensor.h6_batt": ("60", {}),
-        "binary_sensor.k9_emma": ("off", {"friendly_name": "K9 Emma Fenster"}),
+        "binary_sensor.k9_emily": ("off", {"friendly_name": "K9 Emily Fenster"}),
         "binary_sensor.k1_party": ("unavailable", {"friendly_name": "K1 Partyraum Fenster"}),
         "light.esstisch": ("on", {"friendly_name": "Esstisch"}),
         "light.stehlampe": ("on", {"friendly_name": "Stehlampe zur Küche"}),
-        "person.peter": ("home", {"friendly_name": "Peter"}),
-        "person.emma": ("unknown", {"friendly_name": "Emma"}),
+        "person.pia": ("home", {"friendly_name": "Pia"}),
+        "person.emily": ("unknown", {"friendly_name": "Emily"}),
         "sensor.pv_kw": ("0.004", {"unit_of_measurement": "kW"}),
         "sensor.pv_prognose": ("14.6", {}),
         "sensor.wr_fehler": ("no_error", {}),

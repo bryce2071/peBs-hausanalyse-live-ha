@@ -55,9 +55,9 @@ async def test_einrichtung_erkennt_entitaeten():
         "number.wp_heating_curve_rise_hk1": {},
         "switch.wohnzimmer_ts_aktive_steuerung": {},
         "climate.ts_wz": {"trv_setpoint": 22.0},
-        "weather.habohn": {},
-        "person.peter": {},
-        "person.emma": {},
+        "weather.forecast_home": {},
+        "person.pia": {},
+        "person.emily": {},
         "light.esstisch": {"friendly_name": "Esstisch"},
         "light.gruppe": {"entity_id": ["light.a", "light.b"]},
         "light.aqua_sunriser_1": {},
@@ -67,7 +67,7 @@ async def test_einrichtung_erkennt_entitaeten():
         hass.states.setzen(eid, "1", attr)
     from types import SimpleNamespace as NS
 
-    hass.registry = {"binary_sensor.k9": NS(platform="zha", area_id="emmas_zimmer", device_id=None, domain="binary_sensor")}
+    hass.registry = {"binary_sensor.k9": NS(platform="zha", area_id="emilys_zimmer", device_id=None, domain="binary_sensor")}
     flow = config_flow.HausanalyseConfigFlow()
     flow.hass = hass
     form = await flow.async_step_user()
@@ -84,7 +84,7 @@ async def test_einrichtung_erkennt_entitaeten():
     assert o["raumregler"] == ["climate.ts_wz"]
     assert o["lichter"] == ["light.esstisch"]
     assert o["fenster"] == ["binary_sensor.k9"]
-    assert sorted(o["personen_entitaeten"]) == ["person.emma", "person.peter"]
+    assert sorted(o["personen_entitaeten"]) == ["person.emily", "person.pia"]
     assert o["auto_soc"] == "sensor.evcc_fronius_wattpilot_vehicle_soc"
     assert o["test_temperatur"] == 24.0 and o["test_raum"] == "Wohnzimmer"
 
@@ -137,13 +137,13 @@ async def test_erkennung_trennt_haus_und_auto():
 
     dazu("binary_sensor.k3", "off", {"device_class": "opening", "friendly_name": "K3 WZ Terrassentür Opening"})
     dazu("binary_sensor.k1", "off", {"device_class": "opening", "friendly_name": "K1 Partyraum Fenster"})
-    dazu("binary_sensor.k7", "off", {"device_class": "opening", "friendly_name": "K7 DG-Pit KS-Tür rechts Öffnung"})
+    dazu("binary_sensor.k7", "off", {"device_class": "opening", "friendly_name": "K7 DG-Pia KS-Tür rechts Öffnung"})
     dazu("binary_sensor.mg_zs_ev_window_front_left", "off", {"device_class": "window"}, platform="mg_saic", area=None)
     dazu("binary_sensor.tankstelle_status", "on", {"device_class": "opening", "friendly_name": "Tankstelle Fenster"}, area=None)
     dazu("sensor.b_home_temperatur", "44", {"device_class": "temperature", "unit_of_measurement": "°C"},
          platform="synology_dsm", area=None, device="nas")
     dazu("sensor.tl3_bad_temperatur", "19.6", {"device_class": "temperature", "unit_of_measurement": "°C"}, area="bad")
-    dazu("sensor.handycorinna_battery_health", "90", {}, platform="mobile_app", area=None)
+    dazu("sensor.handycora_battery_health", "90", {}, platform="mobile_app", area=None)
     dazu("sensor.auto_mg_zs_ev_battery_health_estimated", "92", {}, platform="template", area=None)
     dazu("sensor.evcc_fronius_wattpilot_vehicle_odometer", "77957", {"state_class": "measurement"}, platform="evcc_intg")
     dazu("sensor.mg_zs_ev_mileage", "78040", {"device_class": "distance", "state_class": "total_increasing",
@@ -224,7 +224,7 @@ async def _aufgaben(hass):
 async def test_ablauf_mit_messung(monkeypatch):
     hass, D = _hass_mit_haus()
     fuehler = _fuehler_koppeln(hass)
-    bereiche = {**D.bereiche, "switch.ts_wz": "Wohnzimmer", "switch.ts_emma": "Emmas Zimmer"}
+    bereiche = {**D.bereiche, "switch.ts_wz": "Wohnzimmer", "switch.ts_emily": "Emilys Zimmer"}
     cache = {
         "stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": bereiche,
         "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {"sensor.wp_waerme_h": 3},
@@ -274,13 +274,13 @@ async def test_ablauf_mit_messung(monkeypatch):
     assert "Erkannt" in a.letzte_meldung and "Alle Messstellen" in a.letzte_meldung
     assert not ha_attrappe.ZUSTANDS_HOERER  # nach dem Zuordnen hört die Integration nicht mehr zu
 
-    # Messung starten: Wohnzimmer-Thermostat auf 24 °C, Wohnzimmer-Regler aus – Emma bleibt unberührt
+    # Messung starten: Wohnzimmer-Thermostat auf 24 °C, Wohnzimmer-Regler aus – Emily bleibt unberührt
     hass.services.aufrufe.clear()
     await a.async_messung("weiter")
     aufrufe = hass.services.aufrufe
     assert ("switch", "turn_off", {"entity_id": "switch.ts_wz"}) in aufrufe
     assert ("climate", "set_temperature", {"entity_id": "climate.h3", "temperature": 24.0}) in aufrufe
-    assert not any(c[2].get("entity_id") in ("switch.ts_emma", "climate.h6") for c in aufrufe)
+    assert not any(c[2].get("entity_id") in ("switch.ts_emily", "climate.h6") for c in aufrufe)
     assert a.zustand["messung"]["phase"] == "messen"
     assert sensor.MessungSensor(a).native_value == "messen"
 

@@ -84,6 +84,10 @@
           "hk_vorlauf_soll": "Heizkreis: Vorlauf soll",
           "wp_vorlauf": "Vorlauf an der Wärmepumpe",
           "wp_ruecklauf": "Rücklauf an der Wärmepumpe",
+          "wp_volumenstrom": "Volumenstrom an der Wärmepumpe",
+          "wp_inverter": "Leistung laut Steuerung (Inverter)",
+          "waermetraeger": "Wärmeträger im Heizkreis der Wärmepumpe",
+          "glykol_anteil": "Glykol-Anteil",
           "ww_temp": "Warmwasser-Temperatur",
           "ww_soll": "Warmwasser-Soll",
           "verdichter": "Verdichter läuft",
@@ -101,11 +105,16 @@
           "wp_strom_heizen": "Zähler in kWh.",
           "wp_strom_ww": "Zähler in kWh.",
           "wp_strom_messung": "z. B. Shelly Pro 3EM – wird mit den Werten der Steuerung verglichen.",
-          "wp_leistung": "Aktuelle Leistung in W.",
+          "wp_leistung": "Aktuelle Leistung des Zählers (z. B. Shelly). Wird mit dem Netzzähler abgeglichen.",
           "aussentemp": "Für Gradtage, wetterbereinigte Vergleiche und die Heizkurve.",
           "hk_vorlauf_soll": "Für Heizkurve und Überhöhung.",
           "verdichter": "Für Starts, Laufzeiten und Takten.",
-          "heizkurve": "Für Vorschläge und den Heizkurven-Test der Messung."
+          "heizkurve": "Für Vorschläge und den Heizkurven-Test der Messung.",
+          "wp_ruecklauf": "Zusammen mit Vorlauf und Volumenstrom für die Wärme aus Durchfluss × Spreizung.",
+          "wp_volumenstrom": "Z. B. „Volumenstrom WP1“ der ISG – für Wärme aus Durchfluss × Spreizung, COP jetzt und Effizienz je Kelvin Vorlauf.",
+          "wp_inverter": "Z. B. „Inverter Aufnahmeleistung“ der ISG. Wird mit dem Netzzähler abgeglichen – kein Ersatz für einen echten Zähler.",
+          "waermetraeger": "Glykol (Frostschutz) speichert weniger Wärme als Wasser; die Wärme aus Durchfluss × Spreizung wird entsprechend kleiner gerechnet. Steht im Inbetriebnahmeprotokoll.",
+          "glykol_anteil": "Volumenanteil Glykol in % – nur bei Glykol. Typisch 25–35 %."
         }
       },
       "heizung": {
@@ -266,6 +275,13 @@
         "geaendert": "Geändert / erledigt",
         "notiz": "Nur Notiz",
         "zuruecksetzen": "Antwort zurücknehmen"
+      }
+    },
+    "waermetraeger": {
+      "options": {
+        "wasser": "Wasser",
+        "propylenglykol": "Propylenglykol (z. B. Tyfocor L, Antifrogen L)",
+        "ethylenglykol": "Ethylenglykol (z. B. Antifrogen N)"
       }
     }
   },

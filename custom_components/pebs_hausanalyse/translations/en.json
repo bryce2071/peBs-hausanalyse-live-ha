@@ -76,6 +76,10 @@
           "hk_vorlauf_soll": "Heating circuit flow target",
           "wp_vorlauf": "Heat pump flow",
           "wp_ruecklauf": "Heat pump return",
+          "wp_volumenstrom": "Heat pump volume flow",
+          "wp_inverter": "Power according to the controller (inverter)",
+          "waermetraeger": "Heat transfer fluid in the heat pump circuit",
+          "glykol_anteil": "Glycol share",
           "ww_temp": "Hot water temperature",
           "ww_soll": "Hot water target",
           "verdichter": "Compressor running",
@@ -86,7 +90,13 @@
           "wp_fehlertext": "Fault text",
           "heizkurve": "Heating curve slope"
         },
-        "data_description": {}
+        "data_description": {
+          "wp_ruecklauf": "Together with flow temperature and volume flow for heat from flow × spread.",
+          "wp_volumenstrom": "For heat from flow × spread, current COP and efficiency per kelvin of flow temperature.",
+          "wp_inverter": "Checked against the grid meter – no replacement for a real meter.",
+          "waermetraeger": "Glycol stores less heat than water; heat from flow × spread is reduced accordingly.",
+          "glykol_anteil": "Glycol share by volume in % – only with glycol. Typically 25–35 %."
+        }
       },
       "heizung": {
         "title": "Rooms and radiators",
@@ -237,6 +247,13 @@
         "geaendert": "Changed / done",
         "notiz": "Note only",
         "zuruecksetzen": "Reset answer"
+      }
+    },
+    "waermetraeger": {
+      "options": {
+        "wasser": "Water",
+        "propylenglykol": "Propylene glycol",
+        "ethylenglykol": "Ethylene glycol"
       }
     }
   },

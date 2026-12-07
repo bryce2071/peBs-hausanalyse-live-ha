@@ -263,6 +263,23 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
   // ohne Entität ein Hinweis statt eines Fehlers
   karte3.hass = { ...hass3, states: { "sensor.hausanalyse_status": hass3.states["sensor.hausanalyse_status"] } };
   assert.ok(karte3.shadowRoot.innerHTML.includes("Messtemperatur: nicht gefunden"));
+  // Wärmepumpe: Effizienz je Stufe Vorlauf als Tabelle (relativ, ohne absolute Arbeitszahl)
+  const karte4 = new HausanalyseKarte();
+  karte4.setConfig({});
+  karte4._offen.set("b|waermepumpe", true);
+  karte4.hass = {
+    states: {
+      "sensor.hausanalyse_status": { state: "info", last_updated: "1", attributes: {
+        zusammenfassung: "z", bereiche: [{ key: "waermepumpe", name: "Wärmepumpe", status: "info", entity_id: "sensor.hausanalyse_waermepumpe" }] } },
+      "sensor.hausanalyse_waermepumpe": { state: "info", last_updated: "1", attributes: { kennzahlen: [], befunde: [], extra: { cop_vorlauf: {
+        prozent_je_k: 2.02, stunden: 112, strom: "zaehler", traeger: "Propylenglykol 30 %",
+        stufen: [{ von: 40, bis: 45, stunden: 38.7, cop: 5.64, relativ: 1.196 }, { von: 45, bis: 50, stunden: 50, cop: 4.72, relativ: 1 }] } } } },
+    },
+    callWS: async () => ({}), callService: async () => {},
+  };
+  html = karte4.shadowRoot.innerHTML;
+  assert.ok(html.includes("<td>40–45 °C</td><td>38,7 h</td><td>120 %</td>") && html.includes("<td>45–50 °C</td><td>50,0 h</td><td>100 %</td>"));
+  assert.ok(html.includes("Je Kelvin weniger Vorlauf ≈ 2,0 % mehr Effizienz") && html.includes("Propylenglykol 30 %") && !html.includes("5,6"));
   // die große Karte bleibt wie sie war
   assert.deepEqual(new HausanalyseKarte().getGridOptions(), {});
   console.log("Karte: alle Prüfungen bestanden");

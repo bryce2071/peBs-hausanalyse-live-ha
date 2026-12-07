@@ -21,7 +21,7 @@ from .const import FUENF_TAGE, HISTORIE_TAGE, SPRUNG_GRENZE, TAGE_JAHR
 
 _LOGGER = logging.getLogger(__name__)
 
-EINHEITEN = {"energy": "kWh", "temperature": "°C", "power": "W"}
+EINHEITEN = {"energy": "kWh", "temperature": "°C", "power": "W", "volume_flow_rate": "L/min"}
 TYPEN = {"sum", "state", "mean", "min", "max"}
 PERIODE_DAUER = {"5minute": dt.timedelta(minutes=5), "hour": dt.timedelta(hours=1), "day": dt.timedelta(days=1)}
 
@@ -36,7 +36,9 @@ MESSWERT_LISTEN = ("pv_leistung",)
 GRENZ_FAKTOR = {"auto_km": 10.0}
 TAGESWERTE = ("aussentemp", "wp_waerme_heizen", "wp_waerme_ww", "wp_strom_heizen", "wp_strom_ww", "wp_strom_messung")
 FUENF = ("kuehlschrank", "waschmaschine", "trockner", "geschirrspueler", "hk_vorlauf_soll", "hk_vorlauf_ist", "wp_vorlauf",
-         "wp_ruecklauf")
+         "wp_ruecklauf", "wp_volumenstrom", "wp_inverter", "wp_leistung", "netz_leistung", "wallbox_leistung", "akku_soc",
+         "aussentemp")
+FUENF_LISTEN = ("pv_leistung",)  # Durchfluss × Spreizung und Abgleich der WP-Strommessungen mit dem Netzzähler
 # Anlegefühler für die Heizkörper-Messung, die die Integration selbst findet (Gerätemodell)
 FUEHLER_MODELLE = ("SNZB-02LD",)
 VERLAUF_WP = ("verdichter", "abtauen", "wp_ww_betrieb", "wp_sperre")
@@ -314,7 +316,7 @@ async def alles_holen(hass: HomeAssistant, opt: dict[str, Any], messung: dict[st
     tage, spruenge_tag = await statistik(hass, _ids(opt, TAGESWERTE), jetzt - dt.timedelta(days=TAGE_JAHR), jetzt, "day")
     fuehler = fuehler_suchen(hass, opt)
     zugeordnet = [p["fuehler"] for r in (messung or {}).get("runden") or [] for p in r.get("positionen") or [] if p.get("fuehler")]
-    fuenf_ids = list(dict.fromkeys(_ids(opt, FUENF) + fuehler + zugeordnet))
+    fuenf_ids = list(dict.fromkeys(_ids(opt, FUENF) + _listen(opt, FUENF_LISTEN) + fuehler + zugeordnet))
     fuenf, _ = await statistik(hass, fuenf_ids, jetzt - dt.timedelta(days=FUENF_TAGE), jetzt, "5minute")
     for eid, n in spruenge_tag.items():
         spruenge[eid] = max(spruenge.get(eid, 0), n)

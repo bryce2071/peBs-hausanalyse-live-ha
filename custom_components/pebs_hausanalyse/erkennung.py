@@ -200,6 +200,10 @@ async def vorschlaege(hass: HomeAssistant) -> dict[str, Any]:
                 setzen("ww_soll", eid)
             elif eid.endswith("_active_error"):
                 setzen("wp_fehlertext", eid)
+            elif re.search(r"_volume_stream_wp\d$", eid):
+                setzen("wp_volumenstrom", eid)
+            elif klasse == "power" and getattr(eintrag, "platform", None) == "stiebel_eltron_isg" and "inverter" in name:
+                setzen("wp_inverter", eid)  # Leistung laut Steuerung – kein Zähler
             elif re.search(r"evcc_.*_vehicle_soc$", eid):
                 setzen("auto_soc", eid)
             elif re.search(r"evcc_.*_vehicle_odometer$", eid):

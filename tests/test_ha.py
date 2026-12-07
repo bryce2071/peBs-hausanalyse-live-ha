@@ -63,11 +63,15 @@ async def test_einrichtung_erkennt_entitaeten():
         "light.aqua_sunriser_1": {},
         "binary_sensor.k9": {"device_class": "window"},
         "sensor.evcc_fronius_wattpilot_vehicle_soc": {},
+        "sensor.wp_volume_stream_wp1": {"device_class": "volume_flow_rate"},
+        "sensor.geraeteraum_wp_inverter_aufnahmeleistung": {"device_class": "power", "friendly_name": "WP Inverter Aufnahmeleistung"},
     }.items():
         hass.states.setzen(eid, "1", attr)
     from types import SimpleNamespace as NS
 
-    hass.registry = {"binary_sensor.k9": NS(platform="zha", area_id="emilys_zimmer", device_id=None, domain="binary_sensor")}
+    hass.registry = {"binary_sensor.k9": NS(platform="zha", area_id="emilys_zimmer", device_id=None, domain="binary_sensor"),
+                     "sensor.geraeteraum_wp_inverter_aufnahmeleistung": NS(platform="stiebel_eltron_isg", area_id=None, device_id=None,
+                                                                         domain="sensor")}
     flow = config_flow.HausanalyseConfigFlow()
     flow.hass = hass
     form = await flow.async_step_user()
@@ -87,6 +91,9 @@ async def test_einrichtung_erkennt_entitaeten():
     assert sorted(o["personen_entitaeten"]) == ["person.emily", "person.pia"]
     assert o["auto_soc"] == "sensor.evcc_fronius_wattpilot_vehicle_soc"
     assert o["test_temperatur"] == 24.0 and o["test_raum"] == "Wohnzimmer"
+    assert o["wp_volumenstrom"] == "sensor.wp_volume_stream_wp1"
+    assert o["wp_inverter"] == "sensor.geraeteraum_wp_inverter_aufnahmeleistung"
+    assert o["waermetraeger"] == "wasser" and o["glykol_anteil"] == 30
 
 
 async def test_optionen_abschnitte():
@@ -121,6 +128,10 @@ async def test_alle_formulare_bauen():
         assert form["data_schema"].felder == [f.key for f in ABSCHNITTE[name]]
     for f in FELDER.values():
         config_flow._selektor(f)
+    # Auswahlfeld: nur bekannte Werte, sonst der Standard
+    felder = ABSCHNITTE["waermepumpe"]
+    assert config_flow.bereinigen(felder, {"waermetraeger": "propylenglykol", "glykol_anteil": 35}, {})["waermetraeger"] == "propylenglykol"
+    assert config_flow.bereinigen(felder, {"waermetraeger": "sole?"}, {})["waermetraeger"] == "wasser"
 
 
 async def test_erkennung_trennt_haus_und_auto():

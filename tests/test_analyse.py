@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 
 import hausdaten
 import pytest
@@ -528,3 +529,71 @@ def test_grundlast_messung_unsicher():
     D.zustaende["sensor.grundlast"] = Zustand("unknown", {"qualitaet": "wenig_daten"})
     alles = motor.analysieren(D)
     assert "strom.grundlast_messung" not in ids(alles)
+
+
+def test_glykol_und_grenze():
+    from pebs_hausanalyse.analyse import wp_messung as M
+
+    assert M.traeger_faktor("wasser", 30) == 1.0
+    assert M.traeger_faktor(None, None) == 1.0
+    assert M.traeger_faktor("propylenglykol", 30) == pytest.approx(0.96)
+    assert M.traeger_faktor("ethylenglykol", 35) == pytest.approx(0.88)
+    assert M.traeger_faktor("propylenglykol", 90) == pytest.approx(0.88)  # über 60 % begrenzt
+    assert M.waermeleistung_kw(30.0, 45.0, 41.0) == pytest.approx(8.3)
+    assert M.waermeleistung_kw(30.0, 45.0, None) is None
+    assert M.volumen_l_min(1.8, "m³/h") == pytest.approx(30.0)
+    assert M.leistung_kw(2.6, "kW") == 2.6 and M.leistung_kw(-1450.0, "W") == pytest.approx(-1.45)
+    # bei −1 °C draußen und 45 °C Vorlauf sind ~3,5 das Höchste – 5,5 ist unmöglich
+    assert 3.2 < M.cop_grenze(45, -1) < 3.8
+    assert 4.6 < M.cop_grenze(35, 7) < 5.5
+    assert M.cop_grenze(45, None) is None and M.cop_grenze(35, None, luft=False) > 4
+
+
+def test_messung_netzabgleich_und_plausibilitaet():
+    D = hausdaten.mit_messung(hausdaten.bauen())
+    from pebs_hausanalyse.analyse import wp_messung as M
+
+    erg = M.auswerten(D)
+    a = erg["abgleich"]
+    assert a["zaehler"]["faktor"] == pytest.approx(1.0, abs=0.05) and a["zaehler"]["r2"] > 0.8
+    assert a["steuerung"]["faktor"] == pytest.approx(1 / hausdaten.STEUERUNG_FAKTOR, abs=0.04)
+    assert M.bestaetigt(a, "zaehler") and M.widerlegt(a, "steuerung")
+    e = erg["effizienz"]
+    assert e["prozent_je_k"] == pytest.approx((math.exp(hausdaten.JE_KELVIN) - 1) * 100, abs=0.1) and e["mit_aussen"]
+    assert sum(1 for s in e["stufen"] if s["relativ"] == 1.0) == 1
+    b = erg["bilanz"]
+    assert b["waerme_isg"] > 0 and b["strom_zaehler"] > 0 and b["grenze"] > 3
+    j = erg["jetzt"]
+    assert j["modus"] == "heizen" and j["basis"] == "steuerung"
+    erwartet = hausdaten.cop_echt(hausdaten.JETZT) * hausdaten.WAERME_ZU_HOCH / hausdaten.STEUERUNG_FAKTOR
+    assert j["cop"] == pytest.approx(erwartet, rel=0.01)
+
+    ergebnis = motor.analysieren(D)
+    wp = ergebnis["bereiche"]["waermepumpe"]
+    befunde = {x["id"]: x for x in wp["befunde"]}
+    plaus = befunde["waermepumpe.messung_plausibel"]
+    assert plaus["stufe"] == "info" and plaus["titel"].startswith("Steuerung zeigt zu viel Strom")
+    assert "Abgleich mit dem Netzzähler" in plaus["warum"] and "Netzzähler den Zähler bestätigt" in plaus["warum"]
+    waerme = befunde["waermepumpe.waerme_zu_hoch"]
+    assert waerme["stufe"] == "info" and "Propylenglykol 30 %" in waerme["warum"]
+    assert waerme["werte"]["faktor_mindestens"] > 1.15
+    keys = {k["key"] for k in wp["kennzahlen"]}
+    assert {"cop_jetzt", "netz_abgleich", "effizienz_je_kelvin", "waerme_vergleich"} <= keys
+    assert ergebnis["kpi"]["cop_jetzt"] == pytest.approx(erwartet, rel=0.01)
+    assert ergebnis["kpi"]["effizienz_je_kelvin"] == pytest.approx(2.02, abs=0.1)
+    assert wp["extra"]["cop_vorlauf"]["stufen"]
+    vorlauf = befunde.get("waermepumpe.vorlauf_hoch")
+    if vorlauf:
+        assert "(aus euren Daten)" in vorlauf["kosten"] and "rund 2,0 % Effizienz" in vorlauf["warum"]
+    # die Wärmemengen sind nachweislich zu hoch → beim Warmwasser wird mit dem höchstens möglichen Wert verglichen
+    ww = next(k for k in wp["kennzahlen"] if k["key"] == "warmwasser")
+    assert "laut Plausibilität höchstens" in ww["vergleich"]
+
+
+def test_messung_ohne_volumenstrom_bleibt_still():
+    D = hausdaten.bauen()
+    erg = motor.analysieren(D)
+    keys = {k["key"] for k in erg["bereiche"]["waermepumpe"]["kennzahlen"]}
+    assert not keys & {"cop_jetzt", "netz_abgleich", "effizienz_je_kelvin"}
+    assert "waermepumpe.waerme_zu_hoch" not in ids(erg)
+    assert next(b for b in erg["befunde"] if b["id"] == "waermepumpe.messung_plausibel")["stufe"] == "warnung"

@@ -19,7 +19,7 @@
  */
 
 (() => {
-  const VERSION = "1.7.1";
+  const VERSION = "1.8.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -533,6 +533,9 @@
         if (b.key === "heizung" && attr.extra && Array.isArray(attr.extra.raeume) && attr.extra.raeume.length) {
           html += this._raeumeHtml(attr.extra.raeume);
         }
+        if (b.key === "waermepumpe" && extra.cop_vorlauf && Array.isArray(extra.cop_vorlauf.stufen) && extra.cop_vorlauf.stufen.length) {
+          html += this._copVorlaufHtml(extra.cop_vorlauf);
+        }
         if (b.key === "geraete") {
           const daten = Array.isArray(extra.geraete_daten) ? extra.geraete_daten : [];
           const aus = Array.isArray(extra.geraete_ausgeblendet) ? extra.geraete_ausgeblendet : [];
@@ -656,6 +659,19 @@
       }
       html += `</table>`;
       if (raeume.some((r) => r.geschaetzt)) html += `<div class="quelle">* am Thermostat gemessen (ohne Raumfühler)</div>`;
+      return html;
+    }
+
+    /** Effizienz der Wärmepumpe je 5-K-Stufe Vorlauf (Heizbetrieb), relativ zur häufigsten Stufe. Absolute Arbeitszahlen
+     *  zeigt die Tabelle bewusst nicht: Durchfluss × Spreizung ist nur eine Schätzung, das Verhältnis der Stufen bleibt aber gültig. */
+    _copVorlaufHtml(e) {
+      const fmt = (x, n = 1) => (x === null || x === undefined ? "–" : Number(x).toLocaleString("de-DE", { maximumFractionDigits: n, minimumFractionDigits: n }));
+      let html = `<table><tr><th>Vorlauf</th><th>Heizbetrieb</th><th>Effizienz</th></tr>`;
+      for (const s of e.stufen) {
+        html += `<tr><td>${esc(s.von)}–${esc(s.bis)} °C</td><td>${fmt(s.stunden)} h</td><td>${Math.round(Number(s.relativ) * 100)} %</td></tr>`;
+      }
+      html += `</table><div class="quelle">Je Kelvin weniger Vorlauf ≈ ${fmt(e.prozent_je_k)} % mehr Effizienz – aus ${fmt(e.stunden, 0)} h `
+        + `Heizbetrieb ohne Abtauen und Warmwasser, 100 % = häufigste Stufe (Wärme aus Durchfluss × Spreizung, ${esc(e.traeger)}).</div>`;
       return html;
     }
 

@@ -37,6 +37,9 @@ def _selektor(f: Feld) -> Any:
         return selector.BooleanSelector()
     if f.art == "text":
         return selector.TextSelector(selector.TextSelectorConfig(multiline=f.key in ("heizkoerper_ohne", "lampen_watt")))
+    if f.art == "auswahl":
+        return selector.SelectSelector(selector.SelectSelectorConfig(
+            options=list(f.optionen), mode=selector.SelectSelectorMode.DROPDOWN, translation_key=f.key))
     if f.art == "entitaeten":
         return selector.EntitySelector(selector.EntitySelectorConfig(domain=list(f.domain), multiple=True))
     return selector.EntitySelector(selector.EntitySelectorConfig(domain=list(f.domain)))
@@ -49,6 +52,8 @@ def schema(felder: tuple[Feld, ...], werte: dict[str, Any]) -> vol.Schema:
         if f.art in ("zahl", "bool"):
             standard = wert if wert is not None else (f.standard if f.standard is not None else (False if f.art == "bool" else 0))
             inhalt[vol.Optional(f.key, default=standard)] = _selektor(f)
+        elif f.art == "auswahl":
+            inhalt[vol.Optional(f.key, default=wert if wert in f.optionen else f.standard)] = _selektor(f)
         elif f.art == "entitaeten":
             inhalt[vol.Optional(f.key, description={"suggested_value": list(wert or [])})] = _selektor(f)
         else:
@@ -70,6 +75,8 @@ def bereinigen(felder: tuple[Feld, ...], eingabe: dict[str, Any], alt: dict[str,
                 neu[f.key] = int(neu[f.key])
         elif f.art == "bool":
             neu[f.key] = bool(wert)
+        elif f.art == "auswahl":
+            neu[f.key] = str(wert) if wert in f.optionen else f.standard
         else:
             neu[f.key] = str(wert or "").strip()
     return neu

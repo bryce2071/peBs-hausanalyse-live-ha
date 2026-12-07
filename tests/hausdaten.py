@@ -248,3 +248,61 @@ def bauen(**aenderungen) -> Daten:
     for key, wert in aenderungen.items():
         setattr(D, key, wert)
     return D
+
+
+# ---------------------------------------------------------------- Wärmepumpe genauer gemessen (ab 1.8.0)
+# Echte Leistung der WP (kW) beim Heizen; der Zähler (Shelly, Zangen verdreht) misst sie, die Steuerung meldet das
+# 1,9-Fache (Scheinleistung), der Netzzähler sieht sie plus Haushalt. Die Wärme aus Durchfluss × Spreizung ist um den
+# Faktor 1,7 zu hoch; die echte Arbeitszahl sinkt um 2 % je Kelvin Vorlauf.
+STEUERUNG_FAKTOR = 1.9
+WAERME_ZU_HOCH = 1.7
+JE_KELVIN = 0.02
+
+
+def wp_leistung_echt(t: dt.datetime) -> float:
+    return 1.2 + 0.5 * math.sin(t.timestamp() / 1500)
+
+
+def vorlauf_wp(t: dt.datetime) -> float:
+    return 44.0 + 5.0 * math.sin(2 * math.pi * (t.hour * 60 + t.minute) / 1440)
+
+
+def cop_echt(t: dt.datetime) -> float:
+    return 3.0 * math.exp(-JE_KELVIN * (vorlauf_wp(t) - 44.0)) * math.exp(0.03 * (aussen(t) - 4.0))
+
+
+def mit_messung(D: Daten, glykol: float = 0.96) -> Daten:
+    """Volumenstrom, Inverter-Leistung, Netzleistung und PV im 5-Minuten-Raster ergänzen (Glykol 30 % Propylenglykol)."""
+    D.cfg.update({"wp_volumenstrom": "sensor.wp_vs", "wp_inverter": "sensor.wp_inv", "netz_leistung": "sensor.netz",
+                  "waermetraeger": "propylenglykol", "glykol_anteil": 30})
+    an = [(v, b) for v, b, z, _ in D.segmente("binary_sensor.verdichter", JETZT - dt.timedelta(days=9)) if z == "on"]
+
+    def anteil(s: dt.datetime) -> float:
+        e = s + dt.timedelta(minutes=5)
+        return sum(max(0.0, (min(b, e) - max(v, s)).total_seconds()) for v, b in an) / 300
+
+    for eid in ("sensor.wp_vl", "sensor.wp_rl"):
+        D.fuenf[eid] = []
+    t = (JETZT - dt.timedelta(days=8)).replace(minute=0, second=0, microsecond=0)
+    while t < JETZT - dt.timedelta(minutes=5):
+        a = anteil(t)
+        p = wp_leistung_echt(t) * a + 0.03 * (1 - a)
+        q = cop_echt(t) * wp_leistung_echt(t) * WAERME_ZU_HOCH * a
+        vl = vorlauf_wp(t)
+        spreizung = q / (30.0 / 60 * 4.15 * glykol) if a else 0.0
+        pv = max(0.0, 2200 * math.sin(math.pi * (t.hour + t.minute / 60 - 8) / 8)) if 8 <= t.hour < 16 else 0.0
+        wallbox = 7000.0 if (t.weekday() in (0, 3) and 1 <= t.hour <= 3) else 0.0
+        haushalt = 350 + 120 * math.sin(t.timestamp() / 2100)
+        for eid, w in (("sensor.wp_vs", 30.0 if a else 0.0), ("sensor.wp_vl", vl), ("sensor.wp_rl", vl - spreizung),
+                       ("sensor.wp_leistung", -p * 1000), ("sensor.wp_inv", wp_leistung_echt(t) * a * STEUERUNG_FAKTOR * 1000),
+                       ("sensor.netz", haushalt + p * 1000 + wallbox - pv), ("sensor.pv_kw", pv), ("sensor.wallbox_kw", wallbox),
+                       ("sensor.aussen", aussen(t))):
+            D.fuenf.setdefault(eid, []).append(Zeile(start=t, mittel=w))
+        t += dt.timedelta(minutes=5)
+    vl = vorlauf_wp(JETZT)
+    q = cop_echt(JETZT) * wp_leistung_echt(JETZT) * WAERME_ZU_HOCH
+    D.zustaende["sensor.wp_vs"] = Zustand("30.0", {"unit_of_measurement": "L/min"}, JETZT)
+    D.zustaende["sensor.wp_vl"] = Zustand(str(round(vl, 2)), {"unit_of_measurement": "°C"}, JETZT)
+    D.zustaende["sensor.wp_rl"] = Zustand(str(round(vl - q / (30.0 / 60 * 4.15 * glykol), 3)), {"unit_of_measurement": "°C"}, JETZT)
+    D.zustaende["sensor.wp_inv"] = Zustand(str(round(wp_leistung_echt(JETZT) * STEUERUNG_FAKTOR, 3)), {"unit_of_measurement": "kW"}, JETZT)
+    return D

@@ -8,7 +8,7 @@ from typing import Any
 DOMAIN = "pebs_hausanalyse"
 NAME = "peBs Hausanalyse Live"
 GERAET = "Hausanalyse Live"
-VERSION = "1.7.1"
+VERSION = "1.8.0"
 REPO = "https://github.com/bryce2071/peBs-hausanalyse-live-ha"
 
 # Karte (wird von der Integration ausgeliefert und auf allen Dashboards geladen)
@@ -90,6 +90,10 @@ ABSCHNITTE: dict[str, tuple[Feld, ...]] = {
         Feld("hk_vorlauf_soll", "entitaet", ("sensor",), TEMP),
         Feld("wp_vorlauf", "entitaet", ("sensor",), TEMP),
         Feld("wp_ruecklauf", "entitaet", ("sensor",), TEMP),
+        Feld("wp_volumenstrom", "entitaet", ("sensor",), ("volume_flow_rate",)),
+        Feld("wp_inverter", "entitaet", ("sensor",), ("power",)),
+        Feld("waermetraeger", "auswahl", standard="wasser", optionen=("wasser", "propylenglykol", "ethylenglykol")),
+        Feld("glykol_anteil", "zahl", standard=30, min=0, max=60, schritt=1, einheit="%"),
         Feld("ww_temp", "entitaet", ("sensor",), TEMP),
         Feld("ww_soll", "entitaet", ("sensor", "number")),
         Feld("verdichter", "entitaet", ("binary_sensor",)),
@@ -160,6 +164,9 @@ KENNZAHLEN: dict[str, tuple[str, str | None, str, int]] = {
     "cop_7_tage": ("Arbeitszahl 7 Tage", None, "mdi:gauge", 2),
     "cop_gestern": ("Arbeitszahl gestern", None, "mdi:gauge", 2),
     "cop_saison": ("Arbeitszahl seit 1. September", None, "mdi:calendar-range", 2),
+    "cop_jetzt": ("COP jetzt (geschätzt)", None, "mdi:gauge", 1),
+    "waerme_jetzt": ("Wärmeleistung jetzt", "kW", "mdi:fire", 1),
+    "effizienz_je_kelvin": ("Effizienz je Kelvin weniger Vorlauf", "%", "mdi:thermometer-minus", 1),
     "waerme_je_gradtag": ("Heizwärme je Gradtag", "kWh/Kd", "mdi:thermometer-lines", 2),
     "heizwaerme_m2": ("Heizwärme je m² und Jahr", "kWh/m²", "mdi:home-thermometer", 0),
     "wp_strom_m2": ("WP-Strom je m² und Jahr", "kWh/m²", "mdi:home-lightning-bolt-outline", 0),

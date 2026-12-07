@@ -422,7 +422,8 @@ def installieren() -> None:
            ConfigFlowResult=dict, OptionsFlow=OptionsFlow)
     _modul("homeassistant.helpers.selector", BooleanSelector=_Selektor, NumberSelector=_Selektor, NumberSelectorConfig=_Konfig,
            NumberSelectorMode=StrEnum("NumberSelectorMode", {"BOX": "box"}), TextSelector=_Selektor, TextSelectorConfig=_Konfig,
-           EntitySelector=_Selektor, EntitySelectorConfig=_Konfig)
+           EntitySelector=_Selektor, EntitySelectorConfig=_Konfig, SelectSelector=_Selektor, SelectSelectorConfig=_Konfig,
+           SelectSelectorMode=StrEnum("SelectSelectorMode", {"DROPDOWN": "dropdown"}))
     _modul("homeassistant.helpers.device_registry", DeviceEntryType=DeviceEntryType, DeviceInfo=DeviceInfo,
            async_get=lambda hass: types.SimpleNamespace(async_get=lambda _id: getattr(hass, "geraete", {}).get(_id)))
     _modul("homeassistant.helpers.entity_registry", async_get=_entitaeten_register,

@@ -14,7 +14,7 @@ households, findings with reasons and tips, and a guided radiator measurement us
 
 | Bereich | Beispiele |
 | --- | --- |
-| Wärmepumpe | Arbeitszahl gestern/7 Tage/Saison, schlechter als bei ähnlichem Wetter (mit Grund), Heizwärme je Gradtag und hochgerechnet je m², Takten, Abtauen, Sperrzeit, Vorlauf über Soll, Spreizung, Heizkurve aus den Daten, Warmwasser-Anteil, **Plausibilität**: Strom laut Steuerung gegen echten Zähler und gegen die Energiebilanz des Hauses, Zählersprünge, Störung |
+| Wärmepumpe | Arbeitszahl gestern/7 Tage/Saison, schlechter als bei ähnlichem Wetter (mit Grund), Heizwärme je Gradtag und hochgerechnet je m², Takten, Abtauen, Sperrzeit, Vorlauf über Soll, Spreizung, Heizkurve aus den Daten, Warmwasser-Anteil, **Plausibilität**: Strom laut Steuerung gegen echten Zähler und gegen die Energiebilanz des Hauses, **Abgleich mit dem Netzzähler**, Wärmemengen gegen die physikalische Grenze, COP jetzt, **Effizienz je Kelvin Vorlauf** aus Durchfluss × Spreizung (mit Glykol), Zählersprünge, Störung |
 | Räume & Heizkörper | Ist/Soll je Raum, Wohlfühlbereich (24 h), zu kalt/zu warm **mit Begründung** (Fenster offen, Soll gerade erhöht, Wärmepumpe macht Warmwasser, Heizkörper bleibt kalt, Ziel unrealistisch, Sonne, Regler-Boost, FRITZ!-Komfort „AN“), Batterie, offline, Räume ohne Fühler, Vorschlag zur Heizkurve |
 | Heizkörper-Messung | Anlegefühler an Vor- und Rücklauf, Zuordnen durch Anwärmen in der Hand, Flur-Test (Flur wie immer → zu → wieder auf, je ≥ 12 h), Rundgang über alle übrigen Heizkörper, Ankommen der Vorlauftemperatur und Spreizung je Heizkörper, Urteil mit Empfehlung, alles wird zurückgestellt |
 | Strom & Verbrauch | Verbrauch heute/gestern gegen üblich, **Treiber des Mehrverbrauchs** (Wärmepumpe wegen Kälte, Auto geladen, Geräte …), Haushaltsstrom gegen Stromspiegel (aus Tagen ohne Autoladen), Grundlast nachts und ob sie steigt (mit [peBs Grundlast](https://github.com/bryce2071/peBs-Grundlast) deren gegen den offiziellen Zähler geprüfter Wert samt einzeln gemessener Geräte – misst die Quelle falsch, ein Hinweis statt einer Zahl), Bilanz-Prüfung, **Netzzähler gegen Wallbox** (sieht der Hauszähler die ganze Ladeleistung?) |
@@ -105,7 +105,7 @@ kein solches Gerät). Per Dienst: `pebs_hausanalyse.geraet_ausblenden` mit `gera
 | `sensor.hausanalyse_status` | Gesamtstatus (ok, info, hinweis, warnung, alarm), Zusammenfassung, Bereiche, wichtigste Befunde |
 | `sensor.hausanalyse_befunde` | Anzahl Hinweise/Warnungen/Störungen, alle Befunde als Attribut |
 | `sensor.hausanalyse_<bereich>` | je Bereich Status, Kennzahlen, Befunde (`waermepumpe`, `heizung`, `strom`, `pv`, `mobilitaet`, `geraete`, `licht`, `fenster`, `messwerte`) |
-| `sensor.hausanalyse_kennzahl_*` | Kennzahlen mit Langzeitstatistik (Arbeitszahl, Heizwärme je Gradtag, Grundlast, Autarkie, Kühlschrank je Tag …) |
+| `sensor.hausanalyse_kennzahl_*` | Kennzahlen mit Langzeitstatistik (Arbeitszahl, COP jetzt, Wärmeleistung jetzt, Effizienz je Kelvin Vorlauf, Heizwärme je Gradtag, Grundlast, Autarkie, Kühlschrank je Tag …) |
 | `sensor.hausanalyse_heizkoerper_messung` | Phase der Messung, Anleitung, Fortschritt, Ergebnisse |
 | `button.hausanalyse_*` | Jetzt analysieren, Messung starten / weiter / abbrechen |
 | `number.hausanalyse_messtemperatur` | Mess-Solltemperatur (Standard 24 °C): darauf stehen die Funk-Thermostate der gemessenen Heizkörper, damit die Ventile offen sind |
@@ -128,6 +128,22 @@ zuruecksetzen – mit Grund), `pebs_hausanalyse.verlauf` (gespeicherte Befunde d
 | Vergleich | Gestern gegen den Median der 14 Tage davor, 7 Tage gegen die Wochen davor, Arbeitszahl gegen Tage mit ähnlicher Außentemperatur, dazu die Vergleichswerte oben. |
 | Geräte | Läufe aus 5-Minuten-Werten der Messsteckdosen (Pausen werden überbrückt, z. B. Trocknungsphase der Spülmaschine). |
 | Sonnenstrom | Übrig ist nur, was ins Netz geht – was Akku, Wärmepumpe oder Auto aufnehmen, zählt nicht. Ein Lauf ohne Sonnenstrom zählt nur, wenn der Überschuss in einem gleich langen Zeitfenster am selben oder nächsten Tag mindestens 80 % davon gedeckt hätte; jede kWh Überschuss wird dabei nur einmal vergeben. Im Winter (keine Einspeisung) und ohne Einspeisezähler gibt es deshalb keinen Hinweis. |
+
+## Wärmepumpe genauer: Durchfluss × Spreizung
+
+Mit **Volumenstrom** (z. B. „Volumenstrom WP1“ der Stiebel-Eltron-ISG), Vor- und Rücklauf an der Wärmepumpe rechnet die
+Integration die Wärmeleistung selbst: V̇ · ρ·c · (Vorlauf − Rücklauf). Unter **Wärmeträger** lässt sich Glykol einstellen
+(Propylen- oder Ethylenglykol mit Anteil in %) – Glykol speichert weniger Wärme als Wasser, bei 30 % Propylenglykol rund
+4 % weniger.
+
+| Was | Wie |
+| --- | --- |
+| COP jetzt (geschätzt) | Wärmeleistung ÷ Leistung laut Steuerung (Inverter), alle 5 Minuten; ohne Inverter-Leistung ÷ Zähler. Nur eine Schätzung – siehe Plausibilität. |
+| Abgleich mit dem Netzzähler | Nachts ohne PV, Autoladen und Akku: Ändert sich die Leistung der Wärmepumpe, muss sich der Netzbezug genauso ändern. Faktor ≈ 1 heißt, die Messung stimmt – so zeigt sich, ob Zähler (z. B. Shelly) oder Steuerung recht hat. |
+| Plausibilität der Wärme | Wärme ÷ bestätigtem Strom gegen die höchste mögliche Arbeitszahl (60 % von Carnot bei diesem Vorlauf und dieser Außentemperatur). Liegt sie darüber, sind die Wärmemengen zu hoch; Heizwärme je m² und Warmwasser werden entsprechend vorsichtig bewertet. |
+| Effizienz je Kelvin Vorlauf | Regression der Arbeitszahl über Vorlauf (und Außentemperatur) aus den Heizabschnitten der letzten 8 Tage, ohne Abtauen und Warmwasser. Konstante Messfehler kürzen sich heraus, deshalb ist das der belastbarste Wert für die Heizkurve. Ersetzt den Faustwert 2,5 % je K bei „Wärmepumpe heizt wärmer als nötig“. |
+
+Eine echte Arbeitszahl misst nur ein geeichter Wärmemengenzähler.
 
 ## Heizkörper-Messung
 

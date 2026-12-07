@@ -83,6 +83,14 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
   assert.ok(html.includes('data-wert="gewollt"') && html.includes('data-wert="zuruecksetzen"'));
   assert.ok(html.includes(">Ventile offen</textarea>"));
   assert.ok(html.includes('data-k="verlauf"') && !html.includes('class="tag"'));
+  // zugeklappte Erklärungen: oben „Wichtig zu wissen“ und „So funktioniert's“, ohne data-k (eigener Merker)
+  assert.ok(html.includes('data-hilfe="allgemein"') && html.includes('data-hilfe="befunde"') && !html.includes('data-hilfe="allgemein" open'));
+  karte._hilfeOffen.add("allgemein");
+  karte._zeichnen();
+  assert.ok(karte.shadowRoot.innerHTML.includes('data-hilfe="allgemein" open'));
+  karte._hilfeOffen.delete("allgemein");
+  karte._zeichnen();
+  html = karte.shadowRoot.innerHTML;
   await karte._verlaufLaden(14);
   assert.equal(aufrufe[0].type, "call_service");
   assert.equal(aufrufe[0].service, "verlauf");

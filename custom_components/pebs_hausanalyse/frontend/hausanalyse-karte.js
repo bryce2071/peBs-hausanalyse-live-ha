@@ -19,7 +19,7 @@
  */
 
 (() => {
-  const VERSION = "1.8.1";
+  const VERSION = "1.9.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -343,6 +343,15 @@
     .mt-hilfe p { margin: 4px 0; }
     .mt-hilfe ul { margin: 4px 0; padding-left: 18px; }
     .mt-hilfe li { margin: 3px 0; }
+    details.pebs-hilfe { border: 1px dashed var(--divider-color); border-radius: 10px; padding: 6px 10px; margin: 6px 0; }
+    details.pebs-hilfe > summary { cursor: pointer; list-style: none; display: flex; gap: 6px; align-items: center; color: var(--primary-color); font-size: 0.9em; font-weight: 500; }
+    details.pebs-hilfe > summary ha-icon { --mdc-icon-size: 18px; flex: none; }
+    details.pebs-hilfe .pebs-hilfe-pfeil { margin-left: auto; transition: transform .2s; }
+    details.pebs-hilfe[open] .pebs-hilfe-pfeil { transform: rotate(180deg); }
+    .pebs-hilfe-text { font-size: 0.88em; line-height: 1.45; padding-top: 6px; color: var(--primary-text-color); }
+    .pebs-hilfe-text ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+    .pebs-hilfe-text p { margin: 6px 0 0; }
+    .pebs-hilfe-text b { font-weight: 600; }
     .mt-steuer { position: relative; display: flex; align-items: center; justify-content: space-between; height: 42px;
       margin: 0 12px 12px; border-radius: 12px; overflow: hidden; }
     .mt-steuer::before { content: ""; position: absolute; inset: 0; background: var(--disabled-color, #bdbdbd); opacity: 0.2;
@@ -487,6 +496,7 @@
           + `<div class="text"><div class="titel">${esc(titel)}</div><div class="zus">${esc(a.zusammenfassung || "Noch keine Analyse – die erste läuft kurz nach dem Start.")}</div>`
           + `<div class="stand">Stand ${esc(zeit(a.letzte_analyse))}${a.naechste_analyse ? ` · nächste ${esc(zeit(a.naechste_analyse))}` : ""}</div></div>`
           + `<button class="icon${this._laedt ? " dreht" : ""}" data-aktion="analysieren" title="Jetzt analysieren"><ha-icon icon="mdi:refresh"></ha-icon></button></div>`;
+        html += this._hilfeAllgemein() + this._hilfeBefunde();
         const bereiche = ordnen(a.bereiche, cfg.bereiche, cfg.nur_auffaellig);
         if (!bereiche.length && cfg.nur_auffaellig) html += `<div class="leer">Nichts Auffälliges.</div>`;
         for (const b of bereiche) html += this._bereichHtml(b);
@@ -497,6 +507,52 @@
       html += `</ha-card>`;
       this.shadowRoot.innerHTML = html;
       this._verbinden();
+    }
+
+    /* Zugeklappte Erklärung; ob offen oder zu, bleibt beim Neuzeichnen erhalten. Leere Punkte (false, "") fallen weg. */
+    _hilfe(key, titel, punkte, nachsatz = "") {
+      if (!this._hilfeOffen) {
+        this._hilfeOffen = new Set();
+        const wurzel = this.shadowRoot || this;
+        // Der Klick merkt den neuen Zustand sofort (falls gleich neu gezeichnet wird), „toggle“ gleicht danach ab.
+        if (typeof wurzel.addEventListener === "function") wurzel.addEventListener("click", (ev) => {
+          const d = ev.target.closest ? ev.target.closest("summary")?.parentElement : null;
+          if (d?.dataset?.hilfe) { if (d.open) this._hilfeOffen.delete(d.dataset.hilfe); else this._hilfeOffen.add(d.dataset.hilfe); }
+        }, true);
+        if (typeof wurzel.addEventListener === "function") wurzel.addEventListener("toggle", (ev) => {
+          const d = ev.target;
+          if (d?.dataset?.hilfe) { if (d.open) this._hilfeOffen.add(d.dataset.hilfe); else this._hilfeOffen.delete(d.dataset.hilfe); }
+        }, true);
+      }
+      return `<details class="pebs-hilfe" data-hilfe="${key}"${this._hilfeOffen.has(key) ? " open" : ""}><summary><ha-icon icon="mdi:help-circle-outline"></ha-icon><span>${titel}</span><ha-icon class="pebs-hilfe-pfeil" icon="mdi:chevron-down"></ha-icon></summary><div class="pebs-hilfe-text"><ul>${punkte.filter(Boolean).map((p) => `<li>${p}</li>`).join("")}</ul>${nachsatz ? `<p>${nachsatz}</p>` : ""}</div></details>`;
+    }
+
+    _hilfeAllgemein() {
+      return this._hilfe("allgemein", "Wichtig zu wissen", [
+        "Jede Stunde analysiert die Integration das ganze Haus: Wärmepumpe, Heizkörper und Räume, Strom, PV und Akku, Wallbox und E-Auto, Haushaltsgeräte, Licht, Fenster und Messwerte. ⟳ startet sofort eine Analyse.",
+        "Verglichen wird mit deinen eigenen Vortagen – wetterbereinigt – und mit ähnlichen Haushalten. Woher ein Vergleichswert kommt (z. B. Stromspiegel, Heizspiegel, Feldtest Wärmepumpen), steht beim Befund.",
+        "Kosten rechnet die Analyse mit deinem Strompreis; wo Sonnenstrom im Spiel ist, mit der entgangenen Einspeisevergütung.",
+        "Was an Zählern und Sensoren fehlt, wird ausgelassen. Welche genutzt werden, legst du unter Einstellungen → Geräte &amp; Dienste → peBs Hausanalyse Live → Konfigurieren fest.",
+        "Bereiche mit Warnung oder Störung sind beim Öffnen aufgeklappt, die übrigen zu.",
+      ]);
+    }
+
+    _hilfeBefunde() {
+      return this._hilfe("befunde", "So funktioniert's", [
+        "Jeder Befund hat eine Stufe – Info, Verbesserung, Prüfen, Störung – und sagt, was ist, was es kostet oder sparen würde, warum es so ist und was du tun kannst.",
+        "<b>Antworten</b>: „So gewollt“ macht den Befund grün, er zählt nicht mehr als Problem. „Geändert“ blendet ihn 12 Stunden aus; besteht er danach noch, kommt er mit „besteht weiterhin“ zurück. Oder nur eine Notiz – jeweils mit Grund.",
+        "Unter Haushaltsgeräte → „Gerätedaten und Typenschilder“ trägst du Hersteller, Modell und den Verbrauch laut Energielabel ein und fotografierst das Typenschild – dann vergleicht die Analyse das Gerät mit sich selbst. Das kleine Auge in einer Kachel blendet eine Messsteckdose, die kein echtes Gerät ist, für immer aus.",
+        this._cfg.verlauf !== false ? "<b>Verlauf</b> zeigt alle Befunde mit Texten, Kosten und Antworten nach Tagen – auch die, die gerade nicht mehr angezeigt werden." : "",
+      ]);
+    }
+
+    _hilfeMessung() {
+      return this._hilfe("messung", "So funktioniert's", [
+        "Mit Anlegefühlern an Vor- und Rücklauf misst die Integration, wie viel Wärme an jedem Heizkörper ankommt und ob ein Raum vom Flur-Heizkörper abhängt.",
+        "Ablauf: Fühler koppeln und zuordnen (durch Anwärmen in der Hand), Flur-Test – Flur wie immer, dann zu, dann wieder auf, je mindestens 12 Stunden –, danach ein Rundgang über die übrigen Heizkörper. Die Anleitung hier führt Schritt für Schritt, die Knöpfe gehen jeweils weiter.",
+        "Während der Messung stehen die Thermostate der gemessenen Heizkörper auf der Messtemperatur (Standard 24 °C), damit die Ventile offen sind. Am Ende wird alles zurückgestellt.",
+        "Das Ergebnis zeigt je Heizkörper, wie die Vorlauftemperatur ankommt und wie groß die Spreizung ist – mit Urteil und Empfehlung.",
+      ]);
     }
 
     _bereichHtml(b) {
@@ -761,6 +817,7 @@
         + `<span class="mitte"><span class="name">${esc(v.titel || "Heizkörper-Messung")}</span>`
         + `<span class="unter">${esc(v.runde && v.runden_gesamt ? `Runde ${v.runde} von ${v.runden_gesamt}` : "geführte Messung mit Anlegefühlern")}</span></span>`
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
+      html += this._hilfeMessung();
       if (typeof v.fortschritt === "number") {
         html += `<div class="balken"><div style="width:${Math.round(v.fortschritt * 100)}%"></div></div>`;
       }

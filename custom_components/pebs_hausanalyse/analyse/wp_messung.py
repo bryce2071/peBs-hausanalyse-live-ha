@@ -359,11 +359,12 @@ def effizienz_je_kelvin(liste: list[Slot], strom: str) -> dict[str, Any] | None:
     if len(punkte) < 96 or (quantil(vorlauf, 0.9) or 0) - (quantil(vorlauf, 0.1) or 0) < 4.0:
         return None
     mit_aussen = (quantil(aussen, 0.9) or 0) - (quantil(aussen, 0.1) or 0) >= 2.0
+    c = 0.0  # Einfluss der Außentemperatur auf ln(Arbeitszahl) je Kelvin
     if mit_aussen:
         r = _ols2([(p[0], p[1], math.log(p[2])) for p in punkte])
         if r is None:
             return None
-        b, r2, se = r[1], r[3], r[4]
+        b, c, r2, se = r[1], r[2], r[3], r[4]
     else:
         r1 = _ols(vorlauf, [math.log(p[2]) for p in punkte])
         if r1 is None:
@@ -372,20 +373,22 @@ def effizienz_je_kelvin(liste: list[Slot], strom: str) -> dict[str, Any] | None:
     prozent = (math.exp(-b) - 1) * 100  # so viel höher ist die Arbeitszahl je Kelvin weniger Vorlauf
     if b >= 0 or abs(b) < 2 * se or not 0.3 <= prozent <= 6.0:
         return None
-    # Tabelle: Arbeitszahl je 5-K-Stufe Vorlauf (mit der Wärme gewichtet), relativ zur häufigsten Stufe
+    # Tabelle: Arbeitszahl je 5-K-Stufe Vorlauf (mit der Wärme gewichtet), relativ zur häufigsten Stufe – auf die
+    # mittlere Außentemperatur umgerechnet, sonst stecken kältere Stunden (höherer Vorlauf) doppelt drin
+    bezug_aussen = quantil(aussen, 0.5) or 0.0
     stufen: dict[int, list[float]] = {}
-    for vl, _, _, q, p in punkte:
+    for vl, ta, _, q, p in punkte:
         k = int(vl // 5 * 5)
         x = stufen.setdefault(k, [0, 0.0, 0.0])
         x[0] += 1
-        x[1] += q
+        x[1] += q * math.exp(-c * (ta - bezug_aussen))
         x[2] += p
     haeufig = max(stufen, key=lambda k: stufen[k][0])
     bezug = stufen[haeufig][1] / stufen[haeufig][2]
     tabelle = [{"von": k, "bis": k + 5, "stunden": round(n / 12, 1), "cop": round(q / p, 2), "relativ": round(q / p / bezug, 3)}
                for k, (n, q, p) in sorted(stufen.items()) if n >= 12]
     return {"prozent_je_k": prozent, "r2": r2, "n": len(punkte), "stunden": len(punkte) / 12, "mit_aussen": mit_aussen,
-            "strom": strom, "stufen": tabelle}
+            "aussen": bezug_aussen if mit_aussen else None, "strom": strom, "stufen": tabelle}
 
 
 # ---------------------------------------------------------------- Jetzt

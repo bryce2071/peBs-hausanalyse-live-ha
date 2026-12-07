@@ -19,7 +19,7 @@
  */
 
 (() => {
-  const VERSION = "1.8.0";
+  const VERSION = "1.8.1";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -671,7 +671,9 @@
         html += `<tr><td>${esc(s.von)}–${esc(s.bis)} °C</td><td>${fmt(s.stunden)} h</td><td>${Math.round(Number(s.relativ) * 100)} %</td></tr>`;
       }
       html += `</table><div class="quelle">Je Kelvin weniger Vorlauf ≈ ${fmt(e.prozent_je_k)} % mehr Effizienz – aus ${fmt(e.stunden, 0)} h `
-        + `Heizbetrieb ohne Abtauen und Warmwasser, 100 % = häufigste Stufe (Wärme aus Durchfluss × Spreizung, ${esc(e.traeger)}).</div>`;
+        + `Heizbetrieb ohne Abtauen und Warmwasser, 100 % = häufigste Stufe`
+        + (e.aussen === null || e.aussen === undefined ? "" : `, umgerechnet auf ${fmt(e.aussen)} °C draußen`)
+        + ` (Wärme aus Durchfluss × Spreizung, ${esc(e.traeger)}).</div>`;
       return html;
     }
 

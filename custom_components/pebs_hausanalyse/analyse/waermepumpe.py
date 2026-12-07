@@ -93,7 +93,7 @@ def _messung_kennzahlen(B: Bereich, M: dict) -> None:
                    vergleich=f"aus {de(e['stunden'], 0)} h Heizbetrieb · Faustwert 2–2,5 %")
         B.kpi["effizienz_je_kelvin"] = e["prozent_je_k"]
         B.extra["cop_vorlauf"] = {"stufen": e["stufen"], "prozent_je_k": e["prozent_je_k"], "strom": e["strom"],
-                                  "stunden": e["stunden"], "traeger": M["traeger"]}
+                                  "stunden": e["stunden"], "traeger": M["traeger"], "aussen": e["aussen"]}
 
 
 def _waerme_pruefen(D: Daten, B: Bereich, M: dict, zaehler_ok: bool, steuerung_ok: bool) -> float | None:
@@ -479,6 +479,10 @@ def analysieren(D: Daten) -> Bereich:
     waerme_faktor = _waerme_pruefen(D, B, M, zaehler_ok, steuerung_ok)
     if waerme_faktor:
         D.meta.setdefault("unsicher", set()).add("wp_waerme")
+        for k in B.kennzahlen:  # die Heizwärme je m² steht schon oben – dort den höchstens möglichen Wert ergänzen
+            if k["key"] == "heizwaerme_m2" and isinstance(k["wert"], (int, float)):
+                k["vergleich"] = (k["vergleich"] + " · " if k["vergleich"] else "") + \
+                    f"laut Plausibilität höchstens ≈ {de(k['wert'] / waerme_faktor, 0)} kWh/m²"
     D.meta.setdefault("wp", {})["waerme_faktor"] = waerme_faktor
     leistung = D.wert(D.c("wp_leistung"))
     if leistung is not None and leistung < -100 and D.an(D.c("verdichter")):

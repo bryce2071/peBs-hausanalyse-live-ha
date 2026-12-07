@@ -561,6 +561,9 @@ def test_messung_netzabgleich_und_plausibilitaet():
     e = erg["effizienz"]
     assert e["prozent_je_k"] == pytest.approx((math.exp(hausdaten.JE_KELVIN) - 1) * 100, abs=0.1) and e["mit_aussen"]
     assert sum(1 for s in e["stufen"] if s["relativ"] == 1.0) == 1
+    # auf gleiche Außentemperatur umgerechnet: höherer Vorlauf → niedrigere Effizienz, etwa 2 % je K
+    rel = [s["relativ"] for s in e["stufen"]]
+    assert rel == sorted(rel, reverse=True) and e["aussen"] is not None
     b = erg["bilanz"]
     assert b["waerme_isg"] > 0 and b["strom_zaehler"] > 0 and b["grenze"] > 3
     j = erg["jetzt"]
@@ -588,6 +591,8 @@ def test_messung_netzabgleich_und_plausibilitaet():
     # die Wärmemengen sind nachweislich zu hoch → beim Warmwasser wird mit dem höchstens möglichen Wert verglichen
     ww = next(k for k in wp["kennzahlen"] if k["key"] == "warmwasser")
     assert "laut Plausibilität höchstens" in ww["vergleich"]
+    m2 = next(k for k in wp["kennzahlen"] if k["key"] == "heizwaerme_m2")
+    assert "laut Plausibilität höchstens" in m2["vergleich"]
 
 
 def test_messung_ohne_volumenstrom_bleibt_still():

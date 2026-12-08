@@ -28,6 +28,7 @@
 - Beantwortet werden die Rückfragen von der geplanten Claude-Aufgabe des peBs Assistenten (Repo peBs-Assistent,
   Vorlage `docs/auswertung-vorlage.md`). Ändern sich die Dienste `offene_auftraege`, `daten_lesen`, `auftrag_speichern`
   oder ihre Felder: `docs/rueckfragen-vorlage.md`, die Vorlage im Assistenten und die Anweisung der eingerichteten
-  Aufgaben (planmäßig und Sofort) mit anpassen.
+  Aufgaben (planmäßig und Sofort) mit anpassen. Die ganze Anweisung muss unter 20.000 Zeichen bleiben (der Editor auf
+  claude.ai schneidet längere ab) – Ergänzungen knapp halten.
 - Der Assistent fragt vor dem Start `offene_auftraege` mit `nur_anzahl` ab – diese Antwort (`anzahl_offen`) muss bleiben.
 - Das Repo ist öffentlich: in Tests und Beispielen nur erfundene Werte.

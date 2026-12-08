@@ -22,6 +22,11 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         "antworten": a.zustand.get("antworten"),
         "befund_verlauf": {"gespeichert": len(a.befund_verlauf.get("eintraege") or []),
                            "letzte": (a.befund_verlauf.get("eintraege") or [])[-30:]},
+        # Rückfragen an Claude: nur Stand und Zahl, keine Fragen und Antworten
+        "rueckfragen": {"anzahl": len(a.rueckfragen.liste), "stand": a.rueckfragen.stand,
+                        "status": {s: sum(1 for x in a.rueckfragen.liste if x.get("status") == s)
+                                   for s in ("geplant", "faellig", "laeuft", "beantwortet", "abgebrochen", "fehler")},
+                        "sofort": a.rueckfragen.sofort},
         "daten": {
             "statistiken_stunde": {k: len(v) for k, v in (daten.get("stunden") or {}).items()},
             "statistiken_tag": {k: len(v) for k, v in (daten.get("tage") or {}).items()},

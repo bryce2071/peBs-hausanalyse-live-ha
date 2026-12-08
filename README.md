@@ -6,9 +6,14 @@ und zeigt live, ob alles in Ordnung ist, was sich verbessern lässt und **warum*
 Dazu kommt eine **geführte Heizkörper-Messung mit Anlegefühlern** (z. B. SONOFF SNZB-02LD): wie viel Wärme an jedem
 Heizkörper ankommt und ob ein Raum vom Flur-Heizkörper abhängt – mit Ergebnis und was zu tun ist.
 
+Zu jedem Befund, jedem Bereich und allgemein lassen sich **Rückfragen an Claude** stellen – beantwortet von der
+Claude-Aufgabe des [peBs Assistenten](https://github.com/bryce2071/peBs-Assistent), mit Vorschlägen, die man mit einem
+Tipp übernimmt.
+
 *English: Hourly whole-house analysis for Home Assistant (heat pump, radiators and rooms, PV, battery, wallbox, EV,
 appliances, fridge, lights, windows) with weather-normalised comparisons against your own history and against typical
-households, findings with reasons and tips, and a guided radiator measurement using your smart thermostats. German UI.*
+households, findings with reasons and tips, a guided radiator measurement using your smart thermostats and questions to
+Claude about any finding or area. German UI.*
 
 ## Was sie prüft (Auswahl)
 
@@ -55,6 +60,28 @@ Foto bleiben gespeichert. Unter *Gerätedaten und Typenschilder → Ausgeblendet
 Gerät zurück. Kühlschrank, Waschmaschine, Trockner und Geschirrspüler werden in den Optionen eingestellt (Feld leeren =
 kein solches Gerät). Per Dienst: `pebs_hausanalyse.geraet_ausblenden` mit `geraet` (und `einblenden: true` zum Zurückholen).
 
+**Rückfragen an Claude:** In der Karte lässt sich zu jedem Befund (auch zu nicht mehr angezeigten im Verlauf), am Ende
+jedes Bereichs, zur Heizkörper-Messung und oben unter *Rückfragen an Claude* allgemein eine Frage oder ein Auftrag an
+Claude stellen – sofort, in 1–12 Stunden, heute Mittag, heute Abend, morgen früh oder mit dem nächsten geplanten Lauf.
+
+- Beantwortet wird von der geplanten Claude-Aufgabe des [peBs Assistenten](https://github.com/bryce2071/peBs-Assistent)
+  – dieselbe, die dort Dokumente auswertet. Ein eigener Token ist nicht nötig: Für „sofort“ bittet die Integration den
+  Assistenten über `pebs_assistent.claude_starten`, die Aufgabe zu starten (mit dessen Sammelpause und Stundengrenze;
+  im Text des Starts steht „hausanalyse-auftraege ids=…“). Ohne Token kommt die Rückfrage beim nächsten geplanten Lauf
+  dran. Die Ergänzung für die Anweisung der Aufgabe steht in [`docs/rueckfragen-vorlage.md`](docs/rueckfragen-vorlage.md).
+- Claude bekommt den Befund mit allen Texten und seinem Verlauf, die Kennzahlen des Bereichs, die Einstellungen der
+  Integration (welche Entität wofür, mit aktuellem Wert) und liest bei Bedarf mit `pebs_hausanalyse.daten_lesen` die
+  Werte, die die Hausanalyse ohnehin holt: Zähler (Verbrauch je Zeitraum), Messwerte (Mittel, Minimum, Maximum) und
+  Zustandswechsel – in 5 Minuten (8 Tage), Stunden (36 Tage), Tagen und als Verlauf. Claude schaltet und ändert nichts.
+- **Vorschläge** aus der Antwort übernimmt man in der Karte mit einem Tipp: Befund beantworten (gewollt, geändert,
+  Notiz) oder ein paar Tage ausblenden, Gerätedaten eintragen (z. B. Verbrauch laut Energielabel) oder eine Einstellung
+  der Integration ändern (danach startet sie neu).
+- Ungelesene Antworten sind grün markiert – „neue Antwort“ am Befund, die Zahl am Bereich und oben. Antworten lassen
+  sich kopieren, teilen (an eine App) und als Aufgabe in
+  [peBs Familienaufgaben](https://github.com/bryce2071/peBs-ha_familytasks) anlegen (Tag #Haus, mit Link zur Aufgabe).
+- Gespeichert in `.storage/pebs_hausanalyse.<eintrag>.rueckfragen`; am Status-Sensor stehen `rueckfragen_offen`,
+  `rueckfragen_neu` und `rueckfragen_stand` (nicht in der Datenbank).
+
 ## Vergleichswerte
 
 - Haushaltsstrom: Stromspiegel für Deutschland 2025 (co2online), Einfamilienhaus, Wasser nicht elektrisch erwärmt (4 Personen Ø 3.800 kWh)
@@ -87,7 +114,8 @@ kein solches Gerät). Per Dienst: `pebs_hausanalyse.geraet_ausblenden` mit `gera
    titel: Hausanalyse
    ```
 
-   Optional: `bereiche: [waermepumpe, heizung]`, `nur_auffaellig: true`, `verlauf: false`, `messung: false`, `nur_messung: true` – alles auch im visuellen Editor.
+   Optional: `bereiche: [waermepumpe, heizung]`, `nur_auffaellig: true`, `verlauf: false`, `messung: false`, `nur_messung: true`,
+   `rueckfragen: false` (blendet nur den Kasten „Rückfragen an Claude“ oben aus) – alles auch im visuellen Editor.
 
    Die Mess-Solltemperatur als eigene Kachel – mit einem **?** neben dem Wert, das die Erklärung auf- und zuklappt
    (auf jedem Gerät für sich, nach dem Neuladen wieder zu), darunter − / + wie bei der Kachel-Karte:
@@ -102,7 +130,7 @@ kein solches Gerät). Per Dienst: `pebs_hausanalyse.geraet_ausblenden` mit `gera
 
 | Entität | Inhalt |
 | --- | --- |
-| `sensor.hausanalyse_status` | Gesamtstatus (ok, info, hinweis, warnung, alarm), Zusammenfassung, Bereiche, wichtigste Befunde |
+| `sensor.hausanalyse_status` | Gesamtstatus (ok, info, hinweis, warnung, alarm), Zusammenfassung, Bereiche, wichtigste Befunde, Stand der Rückfragen an Claude |
 | `sensor.hausanalyse_befunde` | Anzahl Hinweise/Warnungen/Störungen, alle Befunde als Attribut |
 | `sensor.hausanalyse_<bereich>` | je Bereich Status, Kennzahlen, Befunde (`waermepumpe`, `heizung`, `strom`, `pv`, `mobilitaet`, `geraete`, `licht`, `fenster`, `messwerte`) |
 | `sensor.hausanalyse_kennzahl_*` | Kennzahlen mit Langzeitstatistik (Arbeitszahl, COP jetzt, Wärmeleistung jetzt, Effizienz je Kelvin Vorlauf, Heizwärme je Gradtag, Grundlast, Autarkie, Kühlschrank je Tag …) |
@@ -117,6 +145,12 @@ zuruecksetzen – mit Grund), `pebs_hausanalyse.verlauf` (gespeicherte Befunde d
 `pebs_hausanalyse.geraet_angaben` (Hersteller/Modell, Verbrauch laut Etikett … je Gerät; leer bzw. 0 löscht ein Feld),
 `pebs_hausanalyse.geraet_ausblenden` (weiteres Gerät für immer ausblenden, mit `einblenden: true` wieder zurück),
 `pebs_hausanalyse.ergebnis` (liefert alles als Antwort).
+
+Rückfragen an Claude: `pebs_hausanalyse.auftrag` (Karte: neu, abbrechen, entfernen, gelesen, uebernehmen, aufgabe),
+`pebs_hausanalyse.rueckfragen` (Karte: alle Rückfragen und der Stand des Assistenten), für die Claude-Aufgabe
+`pebs_hausanalyse.offene_auftraege` (fällige Rückfragen mit Zusammenhang; mit `nur_anzahl` nur die Zahl),
+`pebs_hausanalyse.daten_lesen` (Werte einer Entität, nur lesen) und `pebs_hausanalyse.auftrag_speichern` (Antwort mit
+Vorschlägen und Quellen).
 
 ## So arbeitet die Integration
 
@@ -171,7 +205,9 @@ nicht abtaut; die erste Stunde jedes Abschnitts zählt nicht.
 ## Datenschutz
 
 Alles läuft lokal in Home Assistant. Die Integration ruft keine Internetdienste auf. Fotos von Typenschildern bleiben in
-`config/pebs_hausanalyse/` und sind nur angemeldet bzw. mit dem Zugriffstoken der Bild-Entität abrufbar.
+`config/pebs_hausanalyse/` und sind nur angemeldet bzw. mit dem Zugriffstoken der Bild-Entität abrufbar. Nur wer eine
+Rückfrage an Claude stellt, gibt der Claude-Aufgabe (über den peBs Assistenten und die MCP-Verbindung zu Home Assistant)
+die Frage, die Analyse und die Werte, die sie dafür liest.
 
 ## Lizenz
 

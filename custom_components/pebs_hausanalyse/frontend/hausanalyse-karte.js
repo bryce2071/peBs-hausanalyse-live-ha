@@ -4,6 +4,10 @@
  * Zeigt den Gesamtstatus, je Bereich (Wärmepumpe, Räume, Strom, PV, Wallbox, Geräte, Licht, Fenster, Messwerte) eine
  * aufklappbare Zeile mit Kennzahlen und Befunden (Was ist los – was kostet es – warum – was tun), den Verlauf aller
  * Befunde der letzten Tage und die geführte Heizkörper-Messung mit Anleitung, Fortschritt, Knöpfen und Ergebnissen.
+ * Rückfragen an Claude (allgemein, je Bereich, je Befund, zur Messung) über den Dienst auftrag; beantwortet werden sie
+ * von der geplanten Claude-Aufgabe des peBs Assistenten. Geladen werden sie mit dem Dienst rueckfragen, sobald sich
+ * rueckfragen_stand am Status-Sensor ändert. Antworten lassen sich kopieren, teilen (Android: Auswahl der App) und als
+ * Aufgabe in peBs Familienaufgaben anlegen (deren Formular, vorausgefüllt über dieser Seite).
  *
  *   type: custom:hausanalyse-karte
  *   titel: Hausanalyse             # optional
@@ -14,12 +18,14 @@
  *   nur_messung: false             # nur die Heizkörper-Messung zeigen
  *   nur_messtemperatur: false      # nur die Mess-Solltemperatur als Kachel: Wert, „?“ daneben klappt die Erklärung
  *                                  # auf und zu, darunter − / + (der Titel ist dann der Name der Kachel)
+ *   rueckfragen: true              # oben „Rückfragen an Claude“ zeigen (Standard: ja); die Fragen je Befund und
+ *                                  # Bereich gibt es immer
  *
  * Wird von der Integration automatisch geladen – eine Ressource ist nicht nötig.
  */
 
 (() => {
-  const VERSION = "1.9.0";
+  const VERSION = "1.10.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -82,6 +88,66 @@
     + "angezeigt – auch nicht, wenn die Erkennung es wieder vorschlägt. Wieder einblenden geht unter Haushaltsgeräte → "
     + "Gerätedaten und Typenschilder → Ausgeblendete Geräte.";
   const zahlText = (x) => Number(x).toLocaleString("de-DE", { maximumFractionDigits: 2 });
+
+  // ---------------------------------------------------------------- Rückfragen an Claude
+  const FA_KARTE = "familienaufgaben-karte"; // peBs Familienaufgaben: Formular „Neue Aufgabe“ für andere Karten
+  const FA_SENSOR = "sensor.familienaufgaben"; // … und Sensor mit dem Link auf ihre Seite
+  const FA_NOTIZ_MAX = 5000;
+  const HERKUNFT = "peBs Hausanalyse Live";
+  const RF_OFFEN = ["geplant", "faellig", "laeuft"];
+  const RF_PLATZHALTER = {
+    befund: "z. B. „Woran liegt das, und was kostet es mich im Jahr?“",
+    bereich: "z. B. „Warum war der Verbrauch gestern so hoch?“",
+    messung: "z. B. „Was heißen die Ergebnisse fürs Wohnzimmer – was soll ich als Nächstes tun?“",
+    allgemein: "z. B. „Wo kann ich im Haus am meisten Strom sparen?“",
+  };
+  const BEREICH_NAMEN = { messung: "Heizkörper-Messung" };
+  /** Zeitpunkt als „heute 19:33“, „morgen 07:00“, „gestern 18:02“ oder „09.12.2026 07:00“. */
+  const zeitText = (iso, jetzt = new Date()) => {
+    if (!iso) return "–";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    const um = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const tag = (versatz) => new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate() + versatz).toDateString();
+    if (d.toDateString() === tag(0)) return `heute ${um}`;
+    if (d.toDateString() === tag(1)) return `morgen ${um}`;
+    if (d.toDateString() === tag(-1)) return `gestern ${um}`;
+    return `${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" })} ${um}`;
+  };
+  /** Zeitpunkt fest als „07.12.2026 21:06“ (für Texte, die später gelesen werden – „heute“ stimmt dann nicht mehr). */
+  const datumUhr = (iso) => {
+    const d = new Date(iso);
+    if (!iso || Number.isNaN(d.getTime())) return "";
+    return `${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" })} ${d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`;
+  };
+  const mehrzeilig = (t) => esc(t).replace(/\n/g, "<br>");
+  const kuerzen = (t, n) => { const x = String(t || "").trim(); return x.length <= n ? x : `${x.slice(0, n - 1).trimEnd()}…`; };
+  /** Innerhalb von Home Assistant zu einem Pfad wechseln (wie navigate() im Frontend). */
+  const navigieren = (pfad) => {
+    if (!pfad) return;
+    if (/^https?:/i.test(pfad)) { window.location.assign(pfad); return; }
+    window.history.pushState(null, "", pfad);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  };
+  /** Schlüssel einer Gruppe von Rückfragen: „befund:<id>“, „bereich:<key>“ oder „allgemein“. */
+  const bezugKey = (bezug) => (bezug && ["befund", "bereich"].includes(bezug.art) ? `${bezug.art}:${bezug.id}` : "allgemein");
+  /** Bereich eines Befunds – seine Kennung beginnt mit ihm („strom.netz_wallbox“). */
+  const befundBereich = (id) => String(id || "").split(".")[0];
+  /** Beantwortet und noch nicht gelesen. */
+  const istNeu = (x) => !!x && x.status === "beantwortet" && !x.gelesen;
+  /** Auswahl „Wann?“: sofort, in n Stunden, heute Mittag/Abend (solange nicht vorbei), morgen früh, nächster Lauf. */
+  const wannOptionen = (rf = {}, jetzt = new Date()) => {
+    const st = rf.assistent || {};
+    const uhrzeit = { mittag: "12:00", abend: "18:00", morgen: "07:00", ...(rf.uhrzeiten || {}) };
+    const hm = `${String(jetzt.getHours()).padStart(2, "0")}:${String(jetzt.getMinutes()).padStart(2, "0")}`;
+    const opt = [["sofort", st.aktiv ? "Sofort" : "Sofort (ohne Sofort-Start: beim nächsten Lauf)"]];
+    for (const n of rf.stunden || [1, 2, 3, 6, 12]) opt.push([`stunden:${n}`, n === 1 ? "In 1 Stunde" : `In ${n} Stunden`]);
+    if (hm < uhrzeit.mittag) opt.push(["mittag", `Heute Mittag (${uhrzeit.mittag})`]);
+    if (hm < uhrzeit.abend) opt.push(["abend", `Heute Abend (${uhrzeit.abend})`]);
+    opt.push(["morgen", `${hm < uhrzeit.morgen ? "Heute" : "Morgen"} früh (${uhrzeit.morgen})`]);
+    opt.push(["lauf", `Mit dem nächsten Lauf${st.naechster_lauf ? ` (${zeitText(st.naechster_lauf, jetzt)})` : ""}`]);
+    return opt;
+  };
   /** Zahl auf Deutsch mit min bis max Nachkommastellen: zahlDe(23, 1, 1) = „23,0“, zahlDe(23.5) = „23,5“. */
   const zahlDe = (x, min = 0, max = 1) => Number(x).toLocaleString("de-DE", { minimumFractionDigits: min, maximumFractionDigits: max });
 
@@ -361,6 +427,52 @@
     .mt-steuer button:disabled { color: var(--disabled-text-color, #bdbdbd); cursor: default; }
     .mt-steuer button ha-icon { --mdc-icon-size: 20px; }
     .mt-zahl { position: relative; font-size: var(--ha-font-size-m, 14px); font-weight: 500; }
+    /* Rückfragen an Claude */
+    .rf-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 0.75em; padding: 1px 7px; border-radius: 10px;
+      white-space: nowrap; align-self: center; flex: none; }
+    .rf-chip ha-icon { --mdc-icon-size: 14px; }
+    .rf-chip.neu { background: #0aac23; color: #fff; }
+    .rf-chip.offen { border: 1px solid var(--divider-color); color: var(--secondary-text-color); }
+    .rf-status { font-size: 0.85em; color: var(--secondary-text-color); margin: 4px 0 6px; line-height: 1.4; }
+    .warn { color: var(--warning-color, #ef6c00); }
+    .gruen { color: var(--success-color, #43a047); }
+    .auftraege { margin: 6px 0; }
+    .auftrag { border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 10px; margin: 6px 0; font-size: 0.92em;
+      line-height: 1.4; background: var(--card-background-color, #fff); }
+    .auftrag.neu { border-color: #0aac23; box-shadow: 0 0 0 1px #0aac23 inset; }
+    .auftrag.fehler { border-color: var(--warning-color, #ef6c00); }
+    .auftrag .bezug { font-size: 0.85em; color: var(--secondary-text-color); margin-bottom: 4px; }
+    .auftrag a, .quellen a { color: var(--primary-color); cursor: pointer; text-decoration: underline; }
+    .auftrag .q, .a-antwort, .vorschlag { display: flex; gap: 8px; align-items: flex-start; }
+    .auftrag .q > div, .a-antwort > div, .vorschlag > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .auftrag ha-icon { --mdc-icon-size: 18px; color: var(--secondary-text-color); flex: none; margin-top: 1px; }
+    .auftrag .klein { font-size: 0.85em; color: var(--secondary-text-color); }
+    .auftrag .klein.gruen, .auftrag b.gruen { color: var(--success-color, #43a047); }
+    .a-antwort { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--divider-color); }
+    .a-antwort > ha-icon { color: var(--primary-color); }
+    .quellen { font-size: 0.85em; color: var(--secondary-text-color); margin-top: 4px; }
+    .vorschlag { margin-top: 6px; background: var(--secondary-background-color); border-radius: 8px; padding: 6px 8px; }
+    .vorschlag > ha-icon { color: #f18a59; }
+    .vorschlag .knoepfe { margin: 4px 0 0; }
+    .auftrag .knoepfe button ha-icon { color: inherit; margin: 0; }
+    .knoepfe button.rechts { margin-left: auto; }
+    .knoepfe button.erledigt-knopf { color: var(--success-color, #43a047); border-color: var(--success-color, #43a047); }
+    .a-aufgabe { display: flex; gap: 4px; align-items: center; margin-top: 6px; }
+    .auftrag .a-aufgabe ha-icon { --mdc-icon-size: 15px; color: var(--primary-color); margin: 0; }
+    details.rueckfrage { border: none; margin: 2px 0 4px; }
+    details.rueckfrage > summary { cursor: pointer; list-style: none; color: var(--primary-color); font-size: 0.88em; padding: 4px 0; }
+    details.rueckfrage > summary ha-icon { --mdc-icon-size: 16px; vertical-align: -3px; }
+    .rf-form { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; }
+    .rf-form textarea { width: 100%; box-sizing: border-box; min-height: 48px; font: inherit; font-size: 0.92em; padding: 6px 8px;
+      border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color, #fff);
+      color: var(--primary-text-color); resize: vertical; }
+    .rf-zeile { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .knoepfe.rf-zeile { margin: 0; }
+    .rf-zeile select { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 0.9em; padding: 5px 8px; border-radius: 8px;
+      border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); color: var(--primary-text-color); }
+    details.rf-aeltere { border: none; }
+    details.rf-aeltere > summary { cursor: pointer; list-style: none; color: var(--secondary-text-color); font-size: 0.85em; padding: 6px 0; }
+    .rf-meldung { font-size: 0.85em; color: var(--primary-color); margin: 4px 0; }
   `;
 
   class HausanalyseKarte extends HTMLElement {
@@ -380,6 +492,16 @@
       this._mt = null; // Mess-Solltemperatur nach − / +, bis Home Assistant den neuen Wert meldet
       this._mtUhr = null;
       this._mtFrist = null;
+      // Rückfragen an Claude: Antwort des Dienstes rueckfragen, geladener Stand, Entwürfe je Bezug, neue Antworten
+      this._rf = null;
+      this._rfStand = undefined;
+      this._rfLaedt = false;
+      this._rfNochmal = false;
+      this._rfFehler = "";
+      this._rfEntwurf = {};
+      this._rfMeldung = null;
+      this._neuGezeigt = new Set(); // beim Ansehen neu – bleiben grün umrandet, bis die Seite neu geladen wird
+      this._gelesenGesendet = new Set();
     }
 
     /** Wird gerade in ein Eingabefeld getippt? Dann nicht neu zeichnen (sonst ginge der Text verloren). */
@@ -397,7 +519,7 @@
     }
 
     setConfig(config) {
-      this._cfg = { messung: true, verlauf: true, ...(config || {}) };
+      this._cfg = { messung: true, verlauf: true, rueckfragen: true, ...(config || {}) };
       this._schluessel = "";
       if (this._hass) this._zeichnen();
     }
@@ -423,6 +545,7 @@
       const schluessel = teile.map((e) => (hass.states[e] ? hass.states[e].last_updated : "-")).join("|");
       if (schluessel !== this._schluessel) {
         this._schluessel = schluessel;
+        this._rfPruefen();
         if (this._tippt()) {
           this._spaeter = true;
           return;
@@ -497,6 +620,7 @@
           + `<div class="stand">Stand ${esc(zeit(a.letzte_analyse))}${a.naechste_analyse ? ` · nächste ${esc(zeit(a.naechste_analyse))}` : ""}</div></div>`
           + `<button class="icon${this._laedt ? " dreht" : ""}" data-aktion="analysieren" title="Jetzt analysieren"><ha-icon icon="mdi:refresh"></ha-icon></button></div>`;
         html += this._hilfeAllgemein() + this._hilfeBefunde();
+        if (cfg.rueckfragen !== false) html += this._rfBereichHtml();
         const bereiche = ordnen(a.bereiche, cfg.bereiche, cfg.nur_auffaellig);
         if (!bereiche.length && cfg.nur_auffaellig) html += `<div class="leer">Nichts Auffälliges.</div>`;
         for (const b of bereiche) html += this._bereichHtml(b);
@@ -534,6 +658,7 @@
         "Kosten rechnet die Analyse mit deinem Strompreis; wo Sonnenstrom im Spiel ist, mit der entgangenen Einspeisevergütung.",
         "Was an Zählern und Sensoren fehlt, wird ausgelassen. Welche genutzt werden, legst du unter Einstellungen → Geräte &amp; Dienste → peBs Hausanalyse Live → Konfigurieren fest.",
         "Bereiche mit Warnung oder Störung sind beim Öffnen aufgeklappt, die übrigen zu.",
+        "<b>Rückfragen an Claude</b> – allgemein, zu jedem Bereich, jedem Befund und zur Heizkörper-Messung – beantwortet die Claude-Aufgabe des peBs Assistenten. Claude liest dafür die Analyse und die Messwerte (nur lesen) und ändert nichts selbst; Einzelheiten stehen bei „Rückfragen an Claude“.",
       ]);
     }
 
@@ -543,6 +668,19 @@
         "<b>Antworten</b>: „So gewollt“ macht den Befund grün, er zählt nicht mehr als Problem. „Geändert“ blendet ihn 12 Stunden aus; besteht er danach noch, kommt er mit „besteht weiterhin“ zurück. Oder nur eine Notiz – jeweils mit Grund.",
         "Unter Haushaltsgeräte → „Gerätedaten und Typenschilder“ trägst du Hersteller, Modell und den Verbrauch laut Energielabel ein und fotografierst das Typenschild – dann vergleicht die Analyse das Gerät mit sich selbst. Das kleine Auge in einer Kachel blendet eine Messsteckdose, die kein echtes Gerät ist, für immer aus.",
         this._cfg.verlauf !== false ? "<b>Verlauf</b> zeigt alle Befunde mit Texten, Kosten und Antworten nach Tagen – auch die, die gerade nicht mehr angezeigt werden." : "",
+        "<b>Rückfrage an Claude</b> unter jedem Befund und am Ende jedes Bereichs (im Verlauf auch zu nicht mehr angezeigten Befunden): Frage oder Auftrag eintippen, Zeitpunkt wählen, senden. Eine neue Antwort ist grün markiert – „neue Antwort“ am Befund, die Zahl am Bereich.",
+      ]);
+    }
+
+    _hilfeRueckfragen() {
+      return this._hilfe("rueckfragen", "So funktioniert's", [
+        "Frag Claude oder gib einen Auftrag – <b>allgemein</b> hier unten, <b>zu einem Bereich</b> am Ende jedes Bereichs, <b>zu einem Befund</b> direkt beim Befund (im Verlauf auch zu nicht mehr angezeigten) und <b>zur Heizkörper-Messung</b> ganz unten in der Messung.",
+        "<b>Wann</b>: sofort, in 1–12 Stunden, heute Mittag oder Abend, morgen früh oder mit dem nächsten Lauf. Beantwortet wird von der Claude-Aufgabe des peBs Assistenten – sofort nur mit dem Token dort, sonst beim nächsten geplanten Lauf.",
+        "Claude bekommt den Befund mit allen Texten und seinem Verlauf, die Kennzahlen des Bereichs und die Einstellungen der Integration (welcher Sensor wofür, mit aktuellem Wert). Dazu liest es bei Bedarf die Messwerte der Hausanalyse: 5-Minuten-Werte der letzten 8 Tage, Stundenwerte der letzten 36 Tage, Tageswerte und Zustandswechsel. Richtwerte schlägt es im Web nach. Es schaltet und ändert nichts.",
+        "<b>Vorschläge</b> unter einer Antwort übernimmst du mit „Übernehmen“: einen Befund beantworten (so gewollt, geändert, Notiz) oder ein paar Tage ausblenden, Gerätedaten eintragen (z. B. Verbrauch laut Energielabel) oder eine Einstellung der Integration ändern – dafür startet die Hausanalyse neu.",
+        "Ungelesene Antworten sind grün markiert: „neue Antwort“ am Befund, die Zahl am Bereich und hier oben. Gelesen ist eine Antwort, sobald sie aufgeklappt zu sehen ist; bis zum Neuladen der Seite bleibt sie grün umrandet.",
+        "Jede Antwort lässt sich <b>kopieren</b>, <b>teilen</b> (an eine App, z. B. WhatsApp oder E-Mail – in der Android-App von Home Assistant dort „Nur einmal“ wählen) und <b>als Aufgabe</b> in peBs Familienaufgaben anlegen (Tag #Haus); darunter steht dann ein Link zur Aufgabe.",
+        "„Abbrechen“ nimmt eine offene Rückfrage zurück, „Entfernen“ löscht eine erledigte. Antworten bleiben gespeichert, je Befund bzw. Bereich die letzten 20.",
       ]);
     }
 
@@ -552,6 +690,7 @@
         "Ablauf: Fühler koppeln und zuordnen (durch Anwärmen in der Hand), Flur-Test – Flur wie immer, dann zu, dann wieder auf, je mindestens 12 Stunden –, danach ein Rundgang über die übrigen Heizkörper. Die Anleitung hier führt Schritt für Schritt, die Knöpfe gehen jeweils weiter.",
         "Während der Messung stehen die Thermostate der gemessenen Heizkörper auf der Messtemperatur (Standard 24 °C), damit die Ventile offen sind. Am Ende wird alles zurückgestellt.",
         "Das Ergebnis zeigt je Heizkörper, wie die Vorlauftemperatur ankommt und wie groß die Spreizung ist – mit Urteil und Empfehlung.",
+        "Ganz unten: <b>Rückfrage an Claude</b> zur Messung – Claude bekommt dafür Plan, Messpunkte und Ergebnisse und kann die Fühlerwerte lesen.",
       ]);
     }
 
@@ -565,6 +704,7 @@
       let html = `<details class="bereich"${offen ? " open" : ""} data-k="b|${esc(b.key)}"><summary>`
         + `<ha-icon icon="${esc(b.symbol || "mdi:circle")}" style="color:${FARBE[status] || FARBE.info}"></ha-icon>`
         + `<span class="mitte"><span class="name">${esc(b.name)}</span><span class="unter">${esc(b.zusammenfassung || "")}</span></span>`
+        + this._rfChip(this._rfImBereich(b.key), true)
         + (status !== "ok" && status !== "inaktiv" ? `<span class="chip" style="background:${FARBE[status]}">${n || ""} ${esc(STUFE_TEXT[status])}</span>` : "")
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
       const extra = attr.extra || {};
@@ -600,6 +740,8 @@
         if (!befunde.length) html += `<div class="leer">Keine Befunde – alles im grünen Bereich.</div>`;
         for (const f of befunde) html += this._befundHtml(f);
       }
+      html += this._auftraegeHtml({ art: "bereich", id: b.key })
+        + this._frageDetails({ art: "bereich", id: b.key }, `Frage an Claude zu „${b.name || b.key}“`);
       return `${html}</div></details>`;
     }
 
@@ -755,6 +897,7 @@
       return `<details class="befund"${offen ? " open" : ""} data-k="${esc(k)}"><summary>`
         + `<ha-icon icon="${esc(f.symbol || "mdi:information-outline")}" style="color:${farbe}"></ha-icon>`
         + `<span class="t">${esc(f.titel)}</span>`
+        + this._rfChip(this._rfFuer({ art: "befund", id: f.id }))
         + (a && a.art === "gewollt" ? `<span class="marke">gewollt</span>` : "")
         + (f.kosten_kurz ? `<span class="euro">${esc(f.kosten_kurz)}</span>` : "")
         + `</summary><div class="koerper">${this._befundKoerper(f)}`
@@ -766,7 +909,525 @@
         + knopf("notiz", "mdi:note-edit-outline", "Nur Notiz speichern")
         + (a ? knopf("zuruecksetzen", "mdi:undo", "Antwort zurücknehmen") : "")
         + `</div></div>`
+        + this._auftraegeHtml({ art: "befund", id: f.id })
+        + this._frageDetails({ art: "befund", id: f.id })
         + `<span class="aus" data-aktion="ausblenden" data-id="${esc(f.id)}">7 Tage ausblenden</span></div></details>`;
+    }
+
+    // ---------------------------------------------------------------- Rückfragen an Claude
+
+    _rfDa() {
+      return !!this._rf && !(this._cfg && this._cfg.nur_messtemperatur);
+    }
+
+    _auftraege() {
+      return (this._rf && this._rf.auftraege) || [];
+    }
+
+    _rfFuer(bezug) {
+      const k = bezugKey(bezug);
+      return this._auftraege().filter((x) => bezugKey(x.bezug) === k);
+    }
+
+    /** Rückfragen zu einem Bereich und zu seinen Befunden. */
+    _rfImBereich(key) {
+      return this._auftraege().filter((x) => x.bezug && ((x.bezug.art === "bereich" && x.bezug.id === key)
+        || (x.bezug.art === "befund" && befundBereich(x.bezug.id) === key)));
+    }
+
+    /** Lädt die Rückfragen neu, wenn sich ihr Stand am Status-Sensor geändert hat (oder beim ersten Mal). */
+    _rfPruefen() {
+      if (!this._hass || !this._cfg || this._cfg.nur_messtemperatur) return;
+      const s = this._hass.states[STATUS];
+      if (!s) return;
+      const stand = s.attributes.rueckfragen_stand ?? null;
+      if (stand !== this._rfStand) this._rfLaden();
+    }
+
+    async _rfLaden() {
+      if (this._rfLaedt) {
+        this._rfNochmal = true;
+        return;
+      }
+      this._rfLaedt = true;
+      const s = this._hass && this._hass.states[STATUS];
+      this._rfStand = s ? (s.attributes.rueckfragen_stand ?? null) : null;
+      try {
+        const r = await this._hass.callWS({ type: "call_service", domain: DOMAIN, service: "rueckfragen", service_data: {}, return_response: true });
+        this._rf = (r && r.response) || {};
+        this._rfFehler = "";
+      } catch (err) {
+        this._rfFehler = err && err.message ? err.message : String(err);
+      }
+      this._rfLaedt = false;
+      if (this._rfNochmal) {
+        this._rfNochmal = false;
+        await this._rfLaden();
+        return;
+      }
+      if (this._tippt()) this._spaeter = true;
+      else this._zeichnen();
+    }
+
+    async _rfDienst(daten) {
+      try {
+        const r = await this._hass.callWS({ type: "call_service", domain: DOMAIN, service: "auftrag", service_data: daten, return_response: true });
+        return (r && r.response) || {};
+      } catch (err) {
+        // eslint-disable-next-line no-alert
+        alert(`Fehler: ${err && err.message ? err.message : err}`);
+        return null;
+      }
+    }
+
+    _bereichName(key) {
+      const s = this._zustand(STATUS);
+      const b = ((s && s.attributes.bereiche) || []).find((x) => x.key === key);
+      return (b && b.name) || BEREICH_NAMEN[key] || "";
+    }
+
+    _befund(id) {
+      const s = this._zustand(`sensor.hausanalyse_${befundBereich(id)}`);
+      return ((s && s.attributes.befunde) || []).find((b) => b.id === id) || null;
+    }
+
+    /** Marker in der Titelzeile: „neue Antwort“ (grün) bzw. „Rückfrage offen“ – am Bereich nur mit Zahl. */
+    _rfChip(liste, mitZahl = false) {
+      if (!this._rfDa() || !liste.length) return "";
+      const neu = liste.filter(istNeu).length;
+      if (neu) {
+        const titel = neu === 1 ? "Neue Antwort von Claude" : `${neu} neue Antworten von Claude`;
+        return `<span class="rf-chip neu" title="${titel}"><ha-icon icon="mdi:robot-outline"></ha-icon>${mitZahl ? neu : "neue Antwort"}</span>`;
+      }
+      if (liste.some((x) => RF_OFFEN.includes(x.status))) {
+        return `<span class="rf-chip offen" title="Rückfrage an Claude in Arbeit"><ha-icon icon="mdi:chat-processing-outline"></ha-icon>${mitZahl ? "" : "Rückfrage offen"}</span>`;
+      }
+      return "";
+    }
+
+    _rfStatus() {
+      const rf = this._rf || {};
+      const st = rf.assistent || {};
+      const lauf = st.naechster_lauf ? ` (${zeitText(st.naechster_lauf)})` : "";
+      let s;
+      if (!st.da) s = `<span class="warn">Beantwortet werden Rückfragen von der geplanten Claude-Aufgabe des peBs Assistenten – der ist in Home Assistant nicht eingerichtet.</span>`;
+      else if (st.aktiv) s = `Claude beantwortet sie über die Aufgabe des peBs Assistenten – sofort oder zum gewählten Zeitpunkt. Nächster geplanter Lauf${esc(lauf)}.`;
+      else s = `Ohne Sofort-Start (API-Token im peBs Assistenten) kommen Rückfragen beim nächsten geplanten Lauf dran${esc(lauf)}.`;
+      const fehler = (rf.sofort && rf.sofort.fehler) || "";
+      return s + (fehler ? ` <span class="warn">Letzter Start: ${esc(fehler)}</span>` : "");
+    }
+
+    /** Oben: alle Rückfragen (neueste zuerst, ältere zugeklappt) und die allgemeine Frage. */
+    _rfBereichHtml() {
+      // zuletzt gestellt oder beantwortet zuerst
+      const zuletzt = (x) => Date.parse(x.beantwortet || x.beendet || x.erstellt || "") || 0;
+      const liste = this._auftraege().map((x, i) => [x, i]).sort((a, b) => zuletzt(b[0]) - zuletzt(a[0]) || b[1] - a[1]).map(([x]) => x);
+      const neu = liste.filter(istNeu).length;
+      const offen = liste.filter((x) => RF_OFFEN.includes(x.status)).length;
+      let unter;
+      if (!this._rf) unter = this._rfFehler ? `nicht abrufbar: ${this._rfFehler}` : "lädt …";
+      else {
+        unter = [neu ? `${neu} neue ${neu === 1 ? "Antwort" : "Antworten"}` : "", offen ? `${offen} in Arbeit` : ""].filter(Boolean).join(" · ")
+          || (liste.length ? `${liste.length} ${liste.length === 1 ? "Rückfrage" : "Rückfragen"} – allgemein, zu Bereichen und Befunden`
+            : "Frage oder Auftrag an Claude – allgemein, zu einem Bereich oder einem Befund");
+      }
+      let html = `<details class="bereich rf-bereich"${this._istOffen("rueckfragen", false) ? " open" : ""} data-k="rueckfragen"><summary>`
+        + `<ha-icon icon="mdi:robot-outline" style="color:var(--primary-color)"></ha-icon>`
+        + `<span class="mitte"><span class="name">Rückfragen an Claude</span><span class="unter">${esc(unter)}</span></span>`
+        + (neu ? `<span class="rf-chip neu" title="${neu === 1 ? "Neue Antwort" : `${neu} neue Antworten`} von Claude"><ha-icon icon="mdi:robot-outline"></ha-icon>${neu} neu</span>` : "")
+        + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
+      html += this._hilfeRueckfragen();
+      if (!this._rf) return `${html}<div class="leer">${esc(unter)}</div></div></details>`;
+      html += `<div class="rf-status">${this._rfStatus()}</div>`;
+      const grenze = Date.now() - 30 * 86400000;
+      const aktuell = (x) => RF_OFFEN.includes(x.status) || istNeu(x) || this._neuGezeigt.has(x.id)
+        || new Date(x.beantwortet || x.beendet || x.erstellt).getTime() > grenze;
+      const jetzt = liste.filter(aktuell);
+      const alt = liste.filter((x) => !aktuell(x));
+      html += jetzt.map((x) => this._auftragHtml(x, true)).join("");
+      if (alt.length) {
+        html += `<details class="rf-aeltere" data-k="rf_aeltere"${this._istOffen("rf_aeltere", false) ? " open" : ""}>`
+          + `<summary>Ältere Rückfragen (${alt.length})</summary>${alt.map((x) => this._auftragHtml(x, true)).join("")}</details>`;
+      }
+      html += this._frageDetails({ art: "allgemein", id: "" }, "Allgemeine Frage an Claude");
+      return `${html}</div></details>`;
+    }
+
+    /** Aufklappbares Formular: Frage oder Auftrag, Zeitpunkt, Senden. ``ort`` trennt gleiche Bezüge (z. B. im Verlauf). */
+    _frageDetails(bezug, label = "Rückfrage an Claude", ort = "") {
+      if (!this._rfDa()) return "";
+      const k = bezugKey(bezug);
+      const dk = `rf${ort}|${k}`;
+      const entwurf = this._rfEntwurf[k] || {};
+      const opt = wannOptionen(this._rf);
+      const wahl = opt.some(([w]) => w === entwurf.wann) ? entwurf.wann : "sofort";
+      const art = bezug.art === "bereich" && bezug.id === "messung" ? "messung" : bezug.art;
+      const meldung = this._rfMeldung && this._rfMeldung.k === k ? `<div class="rf-meldung">${esc(this._rfMeldung.text)}</div>` : "";
+      return `${meldung}<details class="rueckfrage" data-k="${esc(dk)}"${this._istOffen(dk, false) ? " open" : ""}>`
+        + `<summary><ha-icon icon="mdi:chat-question-outline"></ha-icon> ${esc(label)}</summary>`
+        + `<div class="rf-form"><textarea rows="2" data-rf="${esc(k)}" placeholder="${esc(RF_PLATZHALTER[art] || RF_PLATZHALTER.allgemein)}">${esc(entwurf.text || "")}</textarea>`
+        + `<div class="rf-zeile knoepfe klein"><select data-rf-wann="${esc(k)}" aria-label="Wann?">`
+        + opt.map(([w, n]) => `<option value="${esc(w)}"${w === wahl ? " selected" : ""}>${esc(n)}</option>`).join("")
+        + `</select><button class="haupt" data-aktion="rf_fragen" data-art="${esc(bezug.art)}" data-id="${esc(bezug.id || "")}">`
+        + `<ha-icon icon="mdi:send"></ha-icon>Senden</button></div></div></details>`;
+    }
+
+    _auftraegeHtml(bezug) {
+      if (!this._rfDa()) return "";
+      const liste = this._rfFuer(bezug);
+      return liste.length ? `<div class="auftraege">${liste.map((x) => this._auftragHtml(x)).join("")}</div>` : "";
+    }
+
+    _bezugText(bezug) {
+      if (!bezug || bezug.art === "allgemein") return "Allgemeine Frage";
+      if (bezug.art === "bereich") {
+        const name = this._bereichName(bezug.id) || bezug.titel || bezug.id;
+        return `Zum Bereich <a data-aktion="rf_zu" data-art="bereich" data-id="${esc(bezug.id)}">${esc(name)}</a>`;
+      }
+      return this._befund(bezug.id)
+        ? `Zum Befund <a data-aktion="rf_zu" data-art="befund" data-id="${esc(bezug.id)}">${esc(bezug.titel || bezug.id)}</a>`
+        : `Zum Befund „${esc(bezug.titel || bezug.id)}“ (wird gerade nicht angezeigt)`;
+    }
+
+    _quelleLink(q) {
+      if (q.url) return `<a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(q.titel || q.url)}</a>`;
+      if (q.entitaet) return `<a data-aktion="rf_entitaet" data-id="${esc(q.entitaet)}" title="${esc(q.entitaet)}">${esc(q.titel || q.entitaet)}</a>`;
+      return esc(q.titel || "");
+    }
+
+    _auftragHtml(x, mitBezug = false) {
+      const st = (this._rf && this._rf.assistent) || {};
+      const lauf = `beim nächsten geplanten Lauf${st.naechster_lauf ? ` (${zeitText(st.naechster_lauf)})` : ""}`;
+      const stand = {
+        geplant: `geplant für ${zeitText(x.faellig)}`,
+        faellig: !st.da ? "wartet – der peBs Assistent ist nicht eingerichtet"
+          : x.wann === "lauf" || !st.aktiv || (x.starts || 0) >= 2 ? `kommt ${lauf} dran` : "Claude wird gestartet …",
+        laeuft: `Claude arbeitet daran (seit ${zeitText(x.gestartet)})`,
+        beantwortet: `beantwortet ${zeitText(x.beantwortet)}`,
+        abgebrochen: "abgebrochen",
+        fehler: x.fehler || "nicht beantwortet",
+      }[x.status] || x.status;
+      const offen = RF_OFFEN.includes(x.status);
+      const neu = istNeu(x) || this._neuGezeigt.has(x.id);
+      let html = `<div class="auftrag${neu ? " neu" : ""}${x.status === "fehler" ? " fehler" : ""}" data-auftrag="${esc(x.id)}">`
+        + (mitBezug ? `<div class="bezug">${this._bezugText(x.bezug)}</div>` : "")
+        + `<div class="q"><ha-icon icon="mdi:account-question-outline"></ha-icon><div><div>${mehrzeilig(x.text)}</div>`
+        + `<div class="klein">${esc(stand)}${neu ? ' · <b class="gruen">neu</b>' : ""}</div></div></div>`;
+      if (x.antwort) {
+        const quellen = (x.quellen || []).map((q) => this._quelleLink(q)).join(" · ");
+        const vorschlaege = (x.vorschlaege || []).map((v, i) => `<div class="vorschlag"><ha-icon icon="mdi:lightbulb-on-outline"></ha-icon><div><div>${esc(v.text)}</div>`
+          + (v.uebernommen ? `<div class="klein gruen">übernommen ${esc(zeitText(v.uebernommen))}</div>`
+            : `<div class="knoepfe klein"><button data-aktion="rf_uebernehmen" data-auftrag="${esc(x.id)}" data-nr="${i}"><ha-icon icon="mdi:check"></ha-icon>Übernehmen</button></div>`)
+          + `</div></div>`).join("");
+        const aufgaben = (x.aufgaben || []).map((t) => `<div class="klein a-aufgabe"><ha-icon icon="mdi:clipboard-check-outline"></ha-icon>`
+          + `<span>Als Aufgabe angelegt: <a href="${esc(this._faLink(t.id))}" data-aktion="rf_aufgabe_oeffnen" data-id="${esc(t.id)}" title="In peBs Familienaufgaben öffnen">${esc(t.titel || "öffnen")}</a></span></div>`).join("");
+        html += `<div class="a-antwort"><ha-icon icon="mdi:robot-outline"></ha-icon><div><div class="antwort-text">${mehrzeilig(x.antwort)}</div>`
+          + `${quellen ? `<div class="quellen">Quellen: ${quellen}</div>` : ""}${vorschlaege}${aufgaben}</div></div>`;
+      }
+      const weitergeben = x.antwort ? this._antwortKnoepfe(x) : "";
+      html += `<div class="knoepfe klein">${weitergeben}<button class="${offen ? "" : "gefahr"}${weitergeben ? " rechts" : ""}" `
+        + `data-aktion="${offen ? "rf_abbrechen" : "rf_entfernen"}" data-auftrag="${esc(x.id)}">${offen ? "Abbrechen" : "Entfernen"}</button></div></div>`;
+      return html;
+    }
+
+    // ---------------------------------------------------------------- Antwort kopieren, teilen, als Aufgabe
+
+    _antwortKnoepfe(x) {
+      const id = esc(x.id);
+      const aufgabe = this._faDa() ? `<button data-aktion="rf_aufgabe" data-auftrag="${id}" title="Als Aufgabe in peBs Familienaufgaben anlegen – das Formular öffnet sich vorausgefüllt"><ha-icon icon="mdi:clipboard-plus-outline"></ha-icon>Als Aufgabe</button>` : "";
+      return `<button data-aktion="rf_kopieren" data-auftrag="${id}" title="Antwort in die Zwischenablage kopieren"><ha-icon icon="mdi:content-copy"></ha-icon>Kopieren</button>`
+        + `<button data-aktion="rf_teilen" data-auftrag="${id}" title="Frage und Antwort an eine App senden"><ha-icon icon="mdi:share-variant"></ha-icon>Teilen</button>${aufgabe}`;
+    }
+
+    /** Worum es geht: Befund, Bereich oder allgemeine Frage. */
+    _worum(x) {
+      const bezug = x.bezug || { art: "allgemein" };
+      if (bezug.art === "befund") {
+        const b = this._befund(bezug.id);
+        return { art: "Befund", titel: (b && b.titel) || bezug.titel || "Befund", befund: b };
+      }
+      if (bezug.art === "bereich") return { art: "Bereich", titel: this._bereichName(bezug.id) || bezug.titel || bezug.id };
+      return { art: "", titel: "Allgemeine Frage" };
+    }
+
+    _quellenText(x) {
+      return (x.quellen || []).map((q) => {
+        if (q.url) return q.titel && q.titel !== q.url ? `${q.titel}: ${q.url}` : q.url;
+        if (q.entitaet) return `${q.titel || q.entitaet} (${q.entitaet})`;
+        return q.titel || "";
+      }).filter(Boolean);
+    }
+
+    /** Frage und Antwort als Text – zum Teilen (kurz) bzw. als Notiz einer Aufgabe (mit Befund und Vorschlägen). */
+    _antwortText(x, notiz = false) {
+      const w = this._worum(x);
+      const z = [w.art ? `${w.art}: ${w.titel}` : w.titel];
+      if (notiz && w.befund) {
+        if (w.befund.text) z.push(kuerzen(w.befund.text, 900));
+        if (w.befund.kosten) z.push(`Kosten: ${kuerzen(w.befund.kosten, 300)}`);
+        if (w.befund.tipp) z.push(`Tipp: ${kuerzen(w.befund.tipp, 300)}`);
+      }
+      z.push("", `Frage${notiz && x.erstellt ? ` (${datumUhr(x.erstellt)})` : ""}:`, x.text || "");
+      z.push("", `Antwort von Claude${x.beantwortet ? ` (${datumUhr(x.beantwortet)})` : ""}:`, x.antwort || "");
+      if (notiz) for (const v of x.vorschlaege || []) z.push("", `Vorschlag${v.uebernommen ? " (übernommen)" : ""}: ${v.text}`);
+      const quellen = this._quellenText(x);
+      if (quellen.length) z.push("", "Quellen:", ...quellen.map((q) => `• ${q}`));
+      z.push("", `– aus ${HERKUNFT} (Home Assistant)`);
+      let t = z.join("\n");
+      if (notiz && t.length > FA_NOTIZ_MAX) t = `${t.slice(0, FA_NOTIZ_MAX - 1).trimEnd()}…`;
+      return t;
+    }
+
+    /** Kurze Rückmeldung direkt am Knopf (eine Meldung oben ist beim Weiterscrollen nicht zu sehen). */
+    _knopfMeldung(el, text, icon = "mdi:check") {
+      if (el && !el.isConnected) {
+        el = this.shadowRoot.querySelector(`[data-aktion="${el.dataset.aktion}"][data-auftrag="${CSS.escape(el.dataset.auftrag || "")}"]`);
+      }
+      if (!el) return;
+      if (el._vorher === undefined) el._vorher = el.innerHTML;
+      el.innerHTML = `<ha-icon icon="${icon}"></ha-icon>${esc(text)}`;
+      el.classList.add("erledigt-knopf");
+      clearTimeout(el._zeit);
+      el._zeit = setTimeout(() => {
+        el.innerHTML = el._vorher;
+        el._vorher = undefined;
+        el.classList.remove("erledigt-knopf");
+      }, 2500);
+    }
+
+    /** In die Zwischenablage – ohne HTTPS gibt es navigator.clipboard nicht, dann über ein unsichtbares Textfeld. */
+    async _kopieren(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (err) { /* weiter mit dem Rückfall */ }
+      const feld = document.createElement("textarea");
+      feld.value = text;
+      feld.setAttribute("readonly", "");
+      feld.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;";
+      (this.shadowRoot.querySelector("ha-card") || this.shadowRoot).appendChild(feld);
+      feld.select();
+      feld.setSelectionRange(0, text.length);
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+      feld.remove();
+      return ok;
+    }
+
+    async _antwortKopieren(el, x) {
+      const ok = await this._kopieren(x.antwort || "");
+      this._knopfMeldung(el, ok ? "Kopiert" : "Kopieren ging nicht", ok ? "mdi:check" : "mdi:alert-circle-outline");
+    }
+
+    _androidApp() {
+      const ua = navigator.userAgent || "";
+      return !!window.externalApp || (/Android/i.test(ua) && /Home ?Assistant\//i.test(ua));
+    }
+
+    /** Teilen: In der Android-App von Home Assistant öffnet ein intent:-Link die Auswahl „Teilen mit …“; im Browser
+     *  (HTTPS) die Teilen-Funktion des Systems, sonst kopieren. */
+    async _antwortTeilen(el, x) {
+      const titel = `Rückfrage an Claude: ${this._worum(x).titel}`;
+      const text = this._antwortText(x);
+      if (this._androidApp()) {
+        const k = encodeURIComponent;
+        window.location.href = `intent:#Intent;action=android.intent.action.SEND;type=text/plain;S.android.intent.extra.SUBJECT=${k(titel)};S.android.intent.extra.TEXT=${k(text)};end`;
+        return;
+      }
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: titel, text });
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return; // Auswahl geschlossen
+        }
+      }
+      const ok = await this._kopieren(text);
+      this._knopfMeldung(el, ok ? "Kopiert – in der App einfügen" : "Teilen geht hier nicht", ok ? "mdi:check" : "mdi:alert-circle-outline");
+    }
+
+    _faSensor() {
+      const st = (this._hass && this._hass.states) || {};
+      if (st[FA_SENSOR]) return st[FA_SENSOR];
+      const id = Object.keys(st).find((e) => e.startsWith(FA_SENSOR) && "in_planung" in (st[e].attributes || {}));
+      return id ? st[id] : null;
+    }
+
+    _faDa() {
+      return !!((this._hass && this._hass.services && this._hass.services.familienaufgaben) || customElements.get(FA_KARTE));
+    }
+
+    /** Sprunglink zur Aufgabe auf der Seite mit der Karte von peBs Familienaufgaben (Option „Link“ der Integration). */
+    _faLink(id) {
+      const s = this._faSensor();
+      const basis = (s && s.attributes && s.attributes.link) || "/familienaufgaben";
+      return `${basis}${basis.includes("?") ? "&" : "?"}aufgabe=${encodeURIComponent(id)}`;
+    }
+
+    _aufgabeVorlage(x) {
+      const w = this._worum(x);
+      const frage = String(x.text || "").split("\n")[0];
+      const titel = w.art === "Befund" ? w.titel : w.art === "Bereich" ? `${w.titel}: ${frage}` : frage;
+      return { titel: kuerzen(titel, 120), notiz: this._antwortText(x, true), tags: ["Haus"], quelle: HERKUNFT };
+    }
+
+    /** Als Aufgabe: Formular von peBs Familienaufgaben vorausgefüllt über dieser Seite; bei älteren Fassungen nach
+     *  Rückfrage direkt anlegen. Die angelegte Aufgabe merkt sich die Rückfrage (Sprunglink unter der Antwort). */
+    async _alsAufgabe(el, x) {
+      const vorlage = this._aufgabeVorlage(x);
+      const K = customElements.get(FA_KARTE);
+      let r = null;
+      el.disabled = true;
+      try {
+        if (K && typeof K.neueAufgabe === "function") {
+          r = await K.neueAufgabe(this._hass, vorlage); // null = abgebrochen
+        } else if (this._hass.services && this._hass.services.familienaufgaben && this._hass.services.familienaufgaben.speichern) {
+          // eslint-disable-next-line no-alert
+          if (!confirm(`Aufgabe „${vorlage.titel}“ in peBs Familienaufgaben anlegen?\n\nNotiz: Frage, Antwort und Quellen.`)) return;
+          const w = await this._hass.callWS({ type: "call_service", domain: "familienaufgaben", service: "speichern", service_data: { aufgabe: { titel: vorlage.titel, notiz: vorlage.notiz, tags: vorlage.tags } }, return_response: true });
+          const antwort = (w && w.response) || {};
+          if (!antwort.ok || !antwort.aufgabe) throw new Error(antwort.fehler || "Speichern ging nicht.");
+          r = { id: antwort.aufgabe.id, titel: antwort.aufgabe.titel };
+        } else {
+          // eslint-disable-next-line no-alert
+          alert("peBs Familienaufgaben ist nicht eingerichtet.");
+        }
+      } catch (err) {
+        // eslint-disable-next-line no-alert
+        alert(`Aufgabe anlegen: ${err && err.message ? err.message : err}`);
+      } finally {
+        el.disabled = false;
+      }
+      if (r && r.id) {
+        await this._rfDienst({ aktion: "aufgabe", auftrag: x.id, aufgabe_id: r.id, aufgabe_titel: r.titel || vorlage.titel });
+        await this._rfLaden();
+      }
+    }
+
+    // ---------------------------------------------------------------- Bedienung der Rückfragen
+
+    async _rfFragen(el) {
+      const bezug = { art: el.dataset.art || "allgemein", id: el.dataset.id || "" };
+      const k = bezugKey(bezug);
+      const form = el.closest(".rf-form");
+      const feld = form && form.querySelector("textarea");
+      const auswahl = form && form.querySelector("select");
+      const text = ((feld && feld.value) || "").trim();
+      const wahl = (auswahl && auswahl.value) || "sofort";
+      if (!text) {
+        this._rfMeldung = { k, text: "Bitte eine Frage oder einen Auftrag eingeben." };
+        this._zeichnen();
+        return;
+      }
+      const [wann, stunden] = wahl.split(":");
+      const daten = { aktion: "neu", text, wann };
+      if (stunden) daten.stunden = Number(stunden);
+      if (bezug.art === "befund") daten.befund_id = bezug.id;
+      if (bezug.art === "bereich") daten.bereich = bezug.id;
+      el.disabled = true;
+      const r = await this._rfDienst(daten);
+      el.disabled = false;
+      if (!r) return;
+      delete this._rfEntwurf[k];
+      for (const key of [...this._offen.keys()]) if (key.startsWith("rf") && key.endsWith(`|${k}`)) this._offen.set(key, false);
+      this._rfMeldungZeigen(k, r.hinweis || "Gesendet.");
+      const aktiv = this.shadowRoot.activeElement;
+      if (aktiv && aktiv.blur) aktiv.blur(); // sonst wartet das Neuzeichnen auf das Verlassen des Textfelds
+      await this._rfLaden();
+    }
+
+    _rfMeldungZeigen(k, text) {
+      this._rfMeldung = { k, text };
+      clearTimeout(this._rfMeldungUhr);
+      this._rfMeldungUhr = setTimeout(() => {
+        this._rfMeldung = null;
+        if (this._tippt()) this._spaeter = true;
+        else this._zeichnen();
+      }, 20000);
+    }
+
+    /** Zum Bezug einer Rückfrage springen: Bereich (und Befund) aufklappen und hinscrollen. */
+    _rfZu(art, id) {
+      const ziel = art === "bereich" ? (id === "messung" ? "messung" : `b|${id}`) : `f|${id}`;
+      if (art === "befund") this._offen.set(`b|${befundBereich(id)}`, true);
+      this._offen.set(ziel, true);
+      this._zeichnen();
+      const el = this.shadowRoot.querySelector(`details[data-k="${CSS.escape(ziel)}"]`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    async _rfAktion(el, aktion) {
+      if (aktion === "rf_fragen") return this._rfFragen(el);
+      if (aktion === "rf_zu") return this._rfZu(el.dataset.art, el.dataset.id);
+      if (aktion === "rf_entitaet") {
+        this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: el.dataset.id }, bubbles: true, composed: true }));
+        return undefined;
+      }
+      if (aktion === "rf_aufgabe_oeffnen") {
+        navigieren(this._faLink(el.dataset.id));
+        return undefined;
+      }
+      const x = this._auftraege().find((y) => y.id === el.dataset.auftrag);
+      if (!x) return undefined;
+      if (aktion === "rf_kopieren") return this._antwortKopieren(el, x);
+      if (aktion === "rf_teilen") return this._antwortTeilen(el, x);
+      if (aktion === "rf_aufgabe") return this._alsAufgabe(el, x);
+      const art = { rf_abbrechen: "abbrechen", rf_entfernen: "entfernen", rf_uebernehmen: "uebernehmen" }[aktion];
+      if (!art) return undefined;
+      const daten = { aktion: art, auftrag: x.id };
+      if (art === "uebernehmen") {
+        const v = (x.vorschlaege || [])[Number(el.dataset.nr)];
+        // eslint-disable-next-line no-alert
+        if (v && v.art === "einstellung" && !confirm(`${v.text}\n\nÜbernehmen? Die Hausanalyse startet dafür neu.`)) return undefined;
+        daten.vorschlag = Number(el.dataset.nr);
+      }
+      el.disabled = true;
+      const r = await this._rfDienst(daten);
+      el.disabled = false;
+      if (r && art === "uebernehmen") this._rfMeldungZeigen(bezugKey(x.bezug), r.hinweis || "Übernommen.");
+      await this._rfLaden();
+      return undefined;
+    }
+
+    /** Neue Antworten als gelesen melden, sobald sie wirklich zu sehen sind (aufgeklappt und im Bild) – sie bleiben
+     *  bis zum Neuladen der Seite grün umrandet. Ohne IntersectionObserver: sobald sie aufgeklappt angezeigt werden. */
+    _gelesenPruefen() {
+      if (!this._rf || !this._hass || !this.isConnected) return;
+      const neue = [...this.shadowRoot.querySelectorAll(".auftrag.neu[data-auftrag]")]
+        .filter((el) => istNeu(this._auftraege().find((y) => y.id === el.dataset.auftrag)));
+      if (typeof IntersectionObserver === "function") {
+        if (!this._beobachter) {
+          this._beobachter = new IntersectionObserver((eintraege) => {
+            for (const e of eintraege) {
+              if (e.isIntersecting && (e.intersectionRatio >= 0.3 || e.intersectionRect.height >= 120)) this._alsGelesen(e.target.dataset.auftrag);
+            }
+          }, { threshold: [0, 0.3, 0.6] });
+        }
+        this._beobachter.disconnect();
+        neue.forEach((el) => this._beobachter.observe(el));
+        return;
+      }
+      neue.forEach((el) => { if (el.getClientRects().length) this._alsGelesen(el.dataset.auftrag); });
+    }
+
+    _alsGelesen(id) {
+      if (!id || this._gelesenGesendet.has(id) || document.visibilityState === "hidden") return;
+      const x = this._auftraege().find((y) => y.id === id);
+      if (!istNeu(x)) return;
+      this._gelesenGesendet.add(id);
+      this._neuGezeigt.add(id);
+      x.gelesen = new Date().toISOString();
+      this._hass.callWS({ type: "call_service", domain: DOMAIN, service: "auftrag", service_data: { aktion: "gelesen", auftrag: id }, return_response: true }).catch(() => {});
+    }
+
+    connectedCallback() {
+      if (this._rf) setTimeout(() => this._gelesenPruefen(), 100);
+    }
+
+    disconnectedCallback() {
+      if (this._beobachter) this._beobachter.disconnect();
     }
 
     _verlaufHtml(bereiche) {
@@ -797,7 +1458,9 @@
             + `<span class="t">${esc(e.titel)}<span class="wann">${esc(zeitraumText(e))}</span></span>`
             + (e.kosten_kurz ? `<span class="euro">${esc(e.kosten_kurz)}</span>` : "")
             + `</summary><div class="koerper">${this._befundKoerper(e)}`
-            + `<p class="quelle">Bereich: ${esc(namen[e.bereich] || e.bereich || "")}</p></div></details>`;
+            + `<p class="quelle">Bereich: ${esc(namen[e.bereich] || e.bereich || "")}</p>`
+            + (e.bis ? this._auftraegeHtml({ art: "befund", id: e.befund }) + this._frageDetails({ art: "befund", id: e.befund }, "Rückfrage an Claude", "v") : "")
+            + `</div></details>`;
         }
       }
       const mehr = VERLAUF_TAGE.find((t) => t > v.tage);
@@ -816,6 +1479,7 @@
         + `<ha-icon icon="mdi:clipboard-pulse-outline" style="color:var(--primary-color)"></ha-icon>`
         + `<span class="mitte"><span class="name">${esc(v.titel || "Heizkörper-Messung")}</span>`
         + `<span class="unter">${esc(v.runde && v.runden_gesamt ? `Runde ${v.runde} von ${v.runden_gesamt}` : "geführte Messung mit Anlegefühlern")}</span></span>`
+        + this._rfChip(this._rfImBereich("messung"), true)
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
       html += this._hilfeMessung();
       if (typeof v.fortschritt === "number") {
@@ -859,6 +1523,8 @@
         }
         html += `</table>`;
       }
+      html += this._auftraegeHtml({ art: "bereich", id: "messung" })
+        + this._frageDetails({ art: "bereich", id: "messung" }, "Frage an Claude zur Heizkörper-Messung");
       return `${html}</div></details>`;
     }
 
@@ -964,17 +1630,46 @@
           }, 400);
         });
       });
+      // Rückfragen: Entwurf und Zeitpunkt über das Neuzeichnen hinweg behalten
+      root.querySelectorAll("textarea[data-rf]").forEach((t) => {
+        t.addEventListener("input", () => { (this._rfEntwurf[t.dataset.rf] ||= {}).text = t.value; });
+        t.addEventListener("blur", () => {
+          setTimeout(() => {
+            if (this._spaeter && !this._tippt()) {
+              this._spaeter = false;
+              this._zeichnen();
+            }
+          }, 400);
+        });
+      });
+      root.querySelectorAll("select[data-rf-wann]").forEach((sel) => {
+        sel.addEventListener("change", () => { (this._rfEntwurf[sel.dataset.rfWann] ||= {}).wann = sel.value; });
+      });
       root.querySelectorAll("details[data-k]").forEach((d) => {
         d.addEventListener("toggle", () => {
           this._offen.set(d.dataset.k, d.open);
           if (d.dataset.k === "verlauf" && d.open && !this._verlauf) this._verlaufLaden(VERLAUF_TAGE[0]);
+          // ohne IntersectionObserver: neue Antworten beim Aufklappen als gelesen prüfen (sonst merkt er es selbst)
+          if (d.open && typeof IntersectionObserver !== "function") setTimeout(() => this._gelesenPruefen(), 60);
         });
+      });
+      // Fragefeld nur nach einem Tipp auf „Rückfrage an Claude“ fokussieren – nicht, wenn es beim Neuzeichnen offen ist
+      root.querySelectorAll("details.rueckfrage > summary").forEach((sum) => {
+        sum.addEventListener("click", () => setTimeout(() => {
+          const d = sum.parentElement;
+          const t = d && d.open ? d.querySelector("textarea") : null;
+          if (t) t.focus();
+        }, 60));
       });
       root.querySelectorAll("[data-aktion]").forEach((el) => {
         el.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
           const aktion = el.dataset.aktion;
+          if (aktion.startsWith("rf_")) {
+            await this._rfAktion(el, aktion);
+            return;
+          }
           if (aktion === "analysieren") {
             this._laedt = true;
             el.classList.add("dreht");
@@ -1032,6 +1727,7 @@
           }
         });
       });
+      this._gelesenPruefen();
       const ziele = root.querySelectorAll(".anleitung[data-markdown]");
       if (ziele.length) {
         const s = this._zustand(MESSUNG);
@@ -1074,6 +1770,7 @@
           messung: "Heizkörper-Messung anzeigen",
           nur_messung: "Nur die Heizkörper-Messung zeigen",
           nur_messtemperatur: "Nur die Mess-Solltemperatur zeigen (Kachel mit Erklärung hinter „?“)",
+          rueckfragen: "Rückfragen an Claude oben anzeigen",
         })[s.name] || s.name;
         this._form.addEventListener("value-changed", (ev) => {
           this._cfg = { ...this._cfg, ...ev.detail.value };
@@ -1108,6 +1805,7 @@
         { name: "messung", selector: { boolean: {} } },
         { name: "nur_messung", selector: { boolean: {} } },
         { name: "nur_messtemperatur", selector: { boolean: {} } },
+        { name: "rueckfragen", selector: { boolean: {} } },
       ];
       this._form.data = this._cfg;
       if (this._hass) this._form.hass = this._hass;
@@ -1121,14 +1819,14 @@
     window.customCards.push({
       type: TYP,
       name: "peBs Hausanalyse",
-      description: "Status, Befunde mit Kosten, Begründung und Tipp, Kennzahlen, Verlauf und die geführte Heizkörper-Messung der peBs Hausanalyse Live.",
+      description: "Status, Befunde mit Kosten, Begründung und Tipp, Kennzahlen, Verlauf, Rückfragen an Claude und die geführte Heizkörper-Messung der peBs Hausanalyse Live.",
       preview: false,
       documentationURL: "https://github.com/bryce2071/peBs-hausanalyse-live-ha",
     });
   }
   globalThis.hausanalyseKarte = {
     ordnen, miniMarkdown, esc, RANG, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, ausblendenFrage,
-    HausanalyseKarte,
+    bezugKey, befundBereich, istNeu, wannOptionen, zeitText, HausanalyseKarte,
   };
   console.info(`%c HAUSANALYSE-KARTE %c ${VERSION} `, "color:#fff;background:#43a047", "color:#43a047");
 })();

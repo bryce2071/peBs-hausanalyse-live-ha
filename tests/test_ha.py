@@ -283,7 +283,8 @@ async def test_ablauf_mit_messung(monkeypatch):
     assert z["phase"] == "bereit", z
     assert [p["fuehler"] for p in z["runden"][0]["positionen"]] == fuehler
     assert "Erkannt" in a.letzte_meldung and "Alle Messstellen" in a.letzte_meldung
-    assert not ha_attrappe.ZUSTANDS_HOERER  # nach dem Zuordnen hört die Integration nicht mehr zu
+    # nach dem Zuordnen hört die Integration nicht mehr auf die Fühler (nur noch auf den peBs Assistenten)
+    assert not [ids for ids, _ in ha_attrappe.ZUSTANDS_HOERER if set(ids) & set(fuehler)]
 
     # Messung starten: Wohnzimmer-Thermostat auf 24 °C, Wohnzimmer-Regler aus – Emily bleibt unberührt
     hass.services.aufrufe.clear()
@@ -561,3 +562,63 @@ async def test_geraete_dauerhaft_ausblenden(monkeypatch):
     for abmelden in eintrag2.beim_entladen:
         abmelden()
     assert SIGNAL_GERAETE not in [s for s, _ in ha_attrappe.SIGNAL_HOERER]
+
+
+async def test_rueckfragen_dienste_status_und_einstellung(monkeypatch):
+    """Rückfragen an Claude in der Integration: Dienste, Stand am Status-Sensor, Speicher, Vorschlag „Einstellung“."""
+    from types import SimpleNamespace as NS
+
+    hass, D = _hass_mit_haus()
+    cache = {"stunden": D.stunden, "tage": D.tage, "fuenf": D.fuenf, "verlauf": D.verlauf, "bereiche": D.bereiche,
+             "etagen": D.etagen, "geschwister": D.geschwister, "vorhersage": [], "spruenge": {}, "fuehler": []}
+
+    async def holen(*_a, **_k):
+        return dict(cache)
+
+    monkeypatch.setattr(datenquellen, "alles_holen", holen)
+    eintrag = ha_attrappe.ConfigEntry(options=dict(hausdaten.CFG), entry_id="e_rf")
+    a = koordinator.Hausanalyse(hass, eintrag)
+    eintrag.runtime_data = a
+    neue_optionen = []
+
+    def aktualisieren(e, options=None, **_k):
+        e.options = dict(options)
+        neue_optionen.append(dict(options))
+
+    hass.config_entries = NS(async_entries=lambda domain: [eintrag], async_update_entry=aktualisieren)
+    await a.async_start()
+    await a.async_analysieren("Test")
+    await _init_modul().async_setup(hass, {})
+    dienst = {name: hass.services.registriert[("pebs_hausanalyse", name)]
+              for name in ("auftrag", "rueckfragen", "offene_auftraege", "auftrag_speichern", "daten_lesen")}
+
+    befund = a.ergebnis["befunde"][0]
+    erg = await dienst["auftrag"](NS(data={"befund_id": befund["id"], "text": "Warum?", "wann": "lauf"}))
+    assert erg["ok"] and erg["auftrag"].startswith("h")
+    attr = sensor.StatusSensor(a).extra_state_attributes
+    assert attr["rueckfragen_offen"] == 1 and attr["rueckfragen_neu"] == 0 and attr["rueckfragen_stand"]
+    assert {"rueckfragen_stand", "rueckfragen_offen", "rueckfragen_neu"} <= sensor.StatusSensor._unrecorded_attributes
+    anzeige = await dienst["rueckfragen"](NS(data={}))
+    assert anzeige["auftraege"][0]["bezug"] == {"art": "befund", "id": befund["id"], "titel": befund["titel"]}
+    assert anzeige["assistent"]["da"] is False  # ohne peBs Assistent: nur mit dem geplanten Lauf
+
+    offen = await dienst["offene_auftraege"](NS(data={"max": 3}))
+    assert offen["auftraege"][0]["befund"]["id"] == befund["id"]
+    assert offen["einstellungen"]["netz_bezug"]["wert"] == "sensor.bezug"
+    zaehler = next(e for e in offen["daten"] if e["entitaet"] == "sensor.bezug")
+    assert zaehler["art"] == "zaehler" and "netz_bezug" in zaehler["felder"]
+    tage = await dienst["daten_lesen"](NS(data={"feld": "netz_bezug", "aufloesung": "tag"}))
+    assert tage["ok"] and tage["zeilen"] and tage["summe"] > 0
+
+    erg = await dienst["auftrag_speichern"](NS(data={"auftrag": offen["auftraege"][0]["auftrag"], "antwort": "Darum.",
+                                                     "vorschlaege": [{"art": "einstellung", "feld": "strompreis", "wert": 0.41}]}))
+    assert erg == {"ok": True}
+    assert sensor.StatusSensor(a).extra_state_attributes["rueckfragen_neu"] == 1
+    erg = await dienst["auftrag"](NS(data={"aktion": "uebernehmen", "auftrag": offen["auftraege"][0]["auftrag"], "vorschlag": 0}))
+    assert erg["ok"] and neue_optionen[-1]["strompreis"] == 0.41 and neue_optionen[-1]["netz_bezug"] == "sensor.bezug"
+    with pytest.raises(ValueError):
+        await a.async_einstellung("geheim", 1)
+    await a.async_speichern()
+    gespeichert = ha_attrappe.Store.gespeichert["pebs_hausanalyse.e_rf.rueckfragen"]
+    assert gespeichert["auftraege"][0]["vorschlaege"][0]["uebernommen"]
+    a.async_stop()

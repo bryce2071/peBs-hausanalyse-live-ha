@@ -4,6 +4,9 @@ Holt jede Stunde die Langzeitstatistik und den Verlauf aus Home Assistant, vergl
 (wetterbereinigt) und mit Durchschnittswerten ähnlicher Haushalte, und meldet Befunde mit Begründung und Tipp.
 Alle 5 Minuten werden die aktuellen Zustände neu bewertet (z. B. Fenster offen, Raum zu kalt). Dazu kommt eine
 geführte Heizkörper-Messung mit den vorhandenen Thermostaten.
+
+Zu Befunden, Bereichen oder allgemein lassen sich Rückfragen an Claude stellen (``auftrag``); beantwortet werden sie
+von der geplanten Claude-Aufgabe des peBs Assistenten (``offene_auftraege`` → ``daten_lesen`` → ``auftrag_speichern``).
 """
 
 from __future__ import annotations
@@ -30,13 +33,19 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     ANTWORTEN,
+    AUFTRAG_AKTIONEN,
     DIENST_ANALYSIEREN,
     DIENST_ANTWORT,
+    DIENST_AUFTRAG,
+    DIENST_AUFTRAG_SPEICHERN,
     DIENST_AUSBLENDEN,
+    DIENST_DATEN_LESEN,
     DIENST_ERGEBNIS,
     DIENST_GERAET,
     DIENST_GERAET_AUSBLENDEN,
     DIENST_MESSUNG,
+    DIENST_OFFENE_AUFTRAEGE,
+    DIENST_RUECKFRAGEN,
     DIENST_VERLAUF,
     DOMAIN,
     KARTE_DATEI,
@@ -86,6 +95,29 @@ SCHEMA_VERLAUF = vol.Schema(
         vol.Optional("nur_beendet", default=False): cv.boolean,
     }
 )
+# Rückfragen an Claude: Karte (auftrag, rueckfragen) und Claude-Aufgabe (offene_auftraege, daten_lesen, auftrag_speichern)
+SCHEMA_AUFTRAG = vol.Schema({
+    vol.Optional("aktion", default="neu"): vol.In(AUFTRAG_AKTIONEN),
+    vol.Optional("befund_id"): cv.string, vol.Optional("bereich"): cv.string, vol.Optional("text"): cv.string,
+    vol.Optional("wann", default="sofort"): cv.string,
+    vol.Optional("stunden"): vol.All(vol.Coerce(float), vol.Range(min=0, max=48)),
+    vol.Optional("auftrag"): cv.string, vol.Optional("vorschlag"): vol.Coerce(int),
+    vol.Optional("aufgabe_id"): cv.string, vol.Optional("aufgabe_titel"): cv.string,
+})
+SCHEMA_OFFENE_AUFTRAEGE = vol.Schema({
+    vol.Optional("max"): vol.All(vol.Coerce(int), vol.Range(min=1, max=5)),
+    vol.Optional("nur_anzahl", default=False): cv.boolean,
+})
+# Antworten der Claude-Aufgabe prüft die Integration selbst (verschachtelte Vorschläge, verständliche Fehler)
+SCHEMA_AUFTRAG_SPEICHERN = vol.Schema({
+    vol.Required("auftrag"): cv.string, vol.Optional("antwort"): vol.Any(None, str),
+    vol.Optional("vorschlaege"): vol.Any(None, list), vol.Optional("quellen"): vol.Any(None, list),
+}, extra=vol.REMOVE_EXTRA)
+SCHEMA_DATEN_LESEN = vol.Schema({
+    vol.Optional("entitaet"): cv.string, vol.Optional("feld"): cv.string, vol.Optional("aufloesung"): cv.string,
+    vol.Optional("von"): cv.string, vol.Optional("bis"): cv.string,
+    vol.Optional("max"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1000)),
+})
 
 
 def _analyse(hass: HomeAssistant) -> Hausanalyse:
@@ -130,6 +162,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _verlauf(call: ServiceCall) -> ServiceResponse:
         return _analyse(hass).verlauf(call.data.get("tage", 14), call.data.get("bereich"), bool(call.data.get("nur_beendet")))
 
+    async def _auftrag(call: ServiceCall) -> ServiceResponse:
+        return await _analyse(hass).rueckfragen.async_auftrag(dict(call.data))
+
+    async def _rueckfragen(call: ServiceCall) -> ServiceResponse:
+        return _analyse(hass).rueckfragen.anzeige()
+
+    async def _offene_auftraege(call: ServiceCall) -> ServiceResponse:
+        return await _analyse(hass).rueckfragen.async_offene(dict(call.data))
+
+    async def _auftrag_speichern(call: ServiceCall) -> ServiceResponse:
+        return _analyse(hass).rueckfragen.async_antwort_speichern(dict(call.data))
+
+    async def _daten_lesen(call: ServiceCall) -> ServiceResponse:
+        return _analyse(hass).rueckfragen.daten_lesen(dict(call.data))
+
     hass.services.async_register(DOMAIN, DIENST_ANALYSIEREN, _analysieren, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, DIENST_MESSUNG, _messung, schema=SCHEMA_MESSUNG, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, DIENST_AUSBLENDEN, _ausblenden, schema=SCHEMA_AUSBLENDEN)
@@ -140,6 +187,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, DIENST_GERAET, _geraet, schema=SCHEMA_GERAET, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, DIENST_GERAET_AUSBLENDEN, _geraet_ausblenden, schema=SCHEMA_GERAET_AUSBLENDEN,
                                  supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, DIENST_AUFTRAG, _auftrag, schema=SCHEMA_AUFTRAG,
+                                 supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, DIENST_RUECKFRAGEN, _rueckfragen, supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, DIENST_OFFENE_AUFTRAEGE, _offene_auftraege, schema=SCHEMA_OFFENE_AUFTRAEGE,
+                                 supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, DIENST_AUFTRAG_SPEICHERN, _auftrag_speichern, schema=SCHEMA_AUFTRAG_SPEICHERN,
+                                 supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, DIENST_DATEN_LESEN, _daten_lesen, schema=SCHEMA_DATEN_LESEN,
+                                 supports_response=SupportsResponse.ONLY)
     hass.http.register_view(TypenschildAnsicht())
     return True
 

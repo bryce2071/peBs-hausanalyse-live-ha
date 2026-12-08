@@ -157,3 +157,147 @@ verlauf:
       default: false
       selector:
         boolean:
+
+auftrag:
+  fields:
+    aktion:
+      default: neu
+      selector:
+        select:
+          translation_key: auftrag_aktion
+          options:
+            - neu
+            - abbrechen
+            - entfernen
+            - gelesen
+            - uebernehmen
+            - aufgabe
+    befund_id:
+      example: strom.netz_wallbox
+      selector:
+        text:
+    bereich:
+      selector:
+        select:
+          translation_key: bereich
+          options:
+            - waermepumpe
+            - heizung
+            - strom
+            - pv
+            - mobilitaet
+            - geraete
+            - licht
+            - fenster
+            - messwerte
+            - messung
+    text:
+      example: "Warum war der Verbrauch gestern so hoch?"
+      selector:
+        text:
+          multiline: true
+    wann:
+      default: sofort
+      selector:
+        select:
+          translation_key: auftrag_wann
+          options:
+            - sofort
+            - stunden
+            - mittag
+            - abend
+            - morgen
+            - lauf
+    stunden:
+      selector:
+        number:
+          min: 1
+          max: 48
+          mode: box
+    auftrag:
+      example: h1a2b3c4d5e
+      selector:
+        text:
+    vorschlag:
+      selector:
+        number:
+          min: 0
+          max: 4
+          mode: box
+    aufgabe_id:
+      example: 6ab9143404
+      selector:
+        text:
+    aufgabe_titel:
+      example: "Netzzähler und Wallbox prüfen"
+      selector:
+        text:
+
+rueckfragen:
+
+offene_auftraege:
+  fields:
+    max:
+      example: 3
+      selector:
+        number:
+          min: 1
+          max: 5
+          mode: box
+    nur_anzahl:
+      selector:
+        boolean:
+
+auftrag_speichern:
+  fields:
+    auftrag:
+      required: true
+      example: h1a2b3c4d5e
+      selector:
+        text:
+    antwort:
+      selector:
+        text:
+          multiline: true
+    vorschlaege:
+      selector:
+        object:
+    quellen:
+      selector:
+        object:
+
+daten_lesen:
+  fields:
+    entitaet:
+      example: sensor.netzbezug
+      selector:
+        text:
+    feld:
+      example: netz_bezug
+      selector:
+        text:
+    aufloesung:
+      default: stunde
+      selector:
+        select:
+          translation_key: aufloesung
+          options:
+            - 5min
+            - stunde
+            - tag
+            - verlauf
+    von:
+      example: "2026-12-01"
+      selector:
+        text:
+    bis:
+      example: "2026-12-07"
+      selector:
+        text:
+    max:
+      example: 500
+      selector:
+        number:
+          min: 1
+          max: 1000
+          mode: box

@@ -283,6 +283,34 @@
         "propylenglykol": "Propylenglykol (z. B. Tyfocor L, Antifrogen L)",
         "ethylenglykol": "Ethylenglykol (z. B. Antifrogen N)"
       }
+    },
+    "auftrag_aktion": {
+      "options": {
+        "neu": "Neue Rückfrage",
+        "abbrechen": "Abbrechen",
+        "entfernen": "Entfernen",
+        "gelesen": "Als gelesen markieren",
+        "uebernehmen": "Vorschlag übernehmen",
+        "aufgabe": "Aufgabe merken"
+      }
+    },
+    "auftrag_wann": {
+      "options": {
+        "sofort": "Sofort",
+        "stunden": "In … Stunden",
+        "mittag": "Heute Mittag",
+        "abend": "Heute Abend",
+        "morgen": "Morgen früh",
+        "lauf": "Mit dem nächsten geplanten Lauf"
+      }
+    },
+    "aufloesung": {
+      "options": {
+        "5min": "5 Minuten",
+        "stunde": "Stunde",
+        "tag": "Tag",
+        "verlauf": "Zustandswechsel"
+      }
     }
   },
   "services": {
@@ -403,6 +431,122 @@
         "einblenden": {
           "name": "Wieder einblenden",
           "description": "Ein ausgeblendetes Gerät wieder auswerten und anzeigen."
+        }
+      }
+    },
+    "auftrag": {
+      "name": "Rückfrage an Claude",
+      "description": "Frage oder Auftrag an Claude zu einem Befund, einem Bereich oder allgemein – sofort, später oder mit dem nächsten geplanten Lauf. Beantwortet wird sie von der geplanten Claude-Aufgabe des peBs Assistenten. Außerdem: abbrechen, entfernen, als gelesen markieren, Vorschlag übernehmen, eine aus der Antwort angelegte Aufgabe merken.",
+      "fields": {
+        "aktion": {
+          "name": "Aktion",
+          "description": "neu, abbrechen, entfernen, gelesen, uebernehmen oder aufgabe (angelegte Aufgabe merken)."
+        },
+        "befund_id": {
+          "name": "Befund",
+          "description": "ID des Befunds, auf den sich die Frage bezieht."
+        },
+        "bereich": {
+          "name": "Bereich",
+          "description": "Bereich, auf den sich die Frage bezieht (wenn kein Befund angegeben ist), z. B. strom oder messung. Ohne beides: allgemeine Frage."
+        },
+        "text": {
+          "name": "Frage oder Auftrag",
+          "description": "Was Claude beantworten oder nachsehen soll."
+        },
+        "wann": {
+          "name": "Wann",
+          "description": "sofort, stunden, mittag, abend, morgen oder lauf (mit dem nächsten geplanten Lauf)."
+        },
+        "stunden": {
+          "name": "In Stunden",
+          "description": "Bei wann = stunden: 1 bis 48."
+        },
+        "auftrag": {
+          "name": "Rückfrage",
+          "description": "Kennung der Rückfrage (zum Abbrechen, Entfernen, als gelesen Markieren, Übernehmen)."
+        },
+        "vorschlag": {
+          "name": "Vorschlag",
+          "description": "Nummer des Vorschlags (ab 0), der übernommen werden soll."
+        },
+        "aufgabe_id": {
+          "name": "Aufgabe",
+          "description": "Kennung der Aufgabe in peBs Familienaufgaben, die aus der Antwort angelegt wurde (bei aktion = aufgabe)."
+        },
+        "aufgabe_titel": {
+          "name": "Titel der Aufgabe",
+          "description": "Titel der angelegten Aufgabe (bei aktion = aufgabe)."
+        }
+      }
+    },
+    "rueckfragen": {
+      "name": "Rückfragen an Claude (für die Karte)",
+      "description": "Alle Rückfragen mit Antworten, Vorschlägen und Quellen, dazu der Stand des peBs Assistenten (Sofort-Start, nächster geplanter Lauf)."
+    },
+    "offene_auftraege": {
+      "name": "Offene Rückfragen (für Claude)",
+      "description": "Für die geplante Claude-Aufgabe: fällige Rückfragen mit Befund, Bereich, Verlauf, Einstellungen und den Messwerten, die daten_lesen liefert. Abgeholte gelten eine Stunde lang als in Arbeit.",
+      "fields": {
+        "max": {
+          "name": "Höchstens",
+          "description": "So viele Rückfragen auf einmal (1–5)."
+        },
+        "nur_anzahl": {
+          "name": "Nur Anzahl",
+          "description": "Nur die Zahl der fälligen Rückfragen – ohne sie abzuholen."
+        }
+      }
+    },
+    "auftrag_speichern": {
+      "name": "Antwort speichern (für Claude)",
+      "description": "Für die geplante Claude-Aufgabe: Antwort auf eine Rückfrage mit Vorschlägen und Quellen speichern.",
+      "fields": {
+        "auftrag": {
+          "name": "Rückfrage",
+          "description": "Kennung h… aus offene_auftraege."
+        },
+        "antwort": {
+          "name": "Antwort",
+          "description": "Antwort in einfachem Deutsch, das Ergebnis zuerst."
+        },
+        "vorschlaege": {
+          "name": "Vorschläge",
+          "description": "Liste: Befund beantworten oder ausblenden, Gerätedaten eintragen, Einstellung ändern – übernommen wird in der Karte."
+        },
+        "quellen": {
+          "name": "Quellen",
+          "description": "Liste mit titel und url oder entitaet."
+        }
+      }
+    },
+    "daten_lesen": {
+      "name": "Messwerte lesen (für Claude)",
+      "description": "Für die geplante Claude-Aufgabe: Zähler (Verbrauch je Zeitraum), Messwerte (Mittel, Minimum, Maximum) und Zustandswechsel, die die Hausanalyse geholt hat – nur lesen.",
+      "fields": {
+        "entitaet": {
+          "name": "Entität",
+          "description": "Entität aus daten in offene_auftraege."
+        },
+        "feld": {
+          "name": "Feld",
+          "description": "Statt der Entität das Feld der Einstellungen, z. B. netz_bezug."
+        },
+        "aufloesung": {
+          "name": "Auflösung",
+          "description": "5min (8 Tage), stunde (36 Tage), tag (bis 400 Tage, sonst aus den Stundenwerten) oder verlauf (Zustandswechsel)."
+        },
+        "von": {
+          "name": "Von",
+          "description": "Datum JJJJ-MM-TT oder Zeitpunkt JJJJ-MM-TTThh:mm."
+        },
+        "bis": {
+          "name": "Bis",
+          "description": "Datum JJJJ-MM-TT (einschließlich) oder Zeitpunkt; leer = jetzt."
+        },
+        "max": {
+          "name": "Höchstens",
+          "description": "So viele Zeilen (1–1000, Standard 500); mehr: die neuesten."
         }
       }
     }

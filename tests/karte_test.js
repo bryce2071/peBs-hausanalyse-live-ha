@@ -17,6 +17,7 @@ globalThis.document = { createElement: () => ({}) };
 require(path.join(__dirname, "..", "custom_components", "pebs_hausanalyse", "frontend", "hausanalyse-karte.js"));
 const {
   ordnen, miniMarkdown, esc, verlaufGruppen, zeitraumText, antwortText, zahlDe, stufe, messtempHilfe, ausblendenFrage, HausanalyseKarte,
+  bezugKey, befundBereich, istNeu, wannOptionen, zeitText,
 } = globalThis.hausanalyseKarte;
 
 const bereiche = [
@@ -52,6 +53,27 @@ assert.equal(zeitraumText(eintraege[2]), "01.12. 10:04 – 02.12. 00:04 · danac
 assert.equal(antwortText(null), "");
 assert.ok(antwortText({ art: "gewollt", notiz: "Ventile <offen>", zeit: jetzt.toISOString() }).includes("So gewollt – „Ventile &lt;offen&gt;“ (04.12. 19:30)"));
 assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht aber weiterhin"));
+
+// ---------------------------------------------------------------- Rückfragen an Claude
+assert.equal(bezugKey({ art: "befund", id: "strom.x" }), "befund:strom.x");
+assert.equal(bezugKey({ art: "bereich", id: "messung" }), "bereich:messung");
+assert.equal(bezugKey({ art: "allgemein", id: "" }), "allgemein");
+assert.equal(bezugKey(undefined), "allgemein");
+assert.equal(befundBereich("strom.netz_wallbox"), "strom");
+assert.equal(istNeu({ status: "beantwortet" }), true);
+assert.equal(istNeu({ status: "beantwortet", gelesen: "2026-12-08T01:00:00" }), false);
+assert.equal(istNeu({ status: "laeuft" }), false);
+{
+  const morgens = new Date(2026, 11, 8, 6, 30);
+  const w = wannOptionen({ assistent: { aktiv: true, naechster_lauf: new Date(2026, 11, 8, 6, 33).toISOString() } }, morgens);
+  assert.deepEqual(w.map(([k]) => k), ["sofort", "stunden:1", "stunden:2", "stunden:3", "stunden:6", "stunden:12", "mittag", "abend", "morgen", "lauf"]);
+  assert.equal(w.find(([k]) => k === "morgen")[1], "Heute früh (07:00)");
+  assert.equal(w.find(([k]) => k === "lauf")[1], "Mit dem nächsten Lauf (heute 06:33)");
+  const abends = wannOptionen({ assistent: { aktiv: false } }, new Date(2026, 11, 8, 19, 0));
+  assert.deepEqual(abends.map(([k]) => k).filter((k) => !k.startsWith("stunden")), ["sofort", "morgen", "lauf"]);
+  assert.ok(abends[0][1].includes("ohne Sofort-Start"));
+  assert.equal(zeitText(new Date(2026, 11, 9, 7, 0).toISOString(), new Date(2026, 11, 8, 20, 0)), "morgen 07:00");
+}
 
 // Karte zeichnen: Kosten-Zeile, Betrag in der Titelzeile, Antwort-Knöpfe, Antwort, Verlauf
 (async () => {
@@ -92,9 +114,11 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
   karte._zeichnen();
   html = karte.shadowRoot.innerHTML;
   await karte._verlaufLaden(14);
-  assert.equal(aufrufe[0].type, "call_service");
-  assert.equal(aufrufe[0].service, "verlauf");
-  assert.equal(aufrufe[0].return_response, true);
+  // zuerst lädt die Karte die Rückfragen an Claude (Dienst rueckfragen), dann den Verlauf
+  assert.equal(aufrufe[0].service, "rueckfragen");
+  const verlaufAufruf = aufrufe.find((x) => x.service === "verlauf");
+  assert.equal(verlaufAufruf.type, "call_service");
+  assert.equal(verlaufAufruf.return_response, true);
   html = karte.shadowRoot.innerHTML;
   assert.ok(html.includes('<div class="tag">Heute</div>') && html.includes("Bereich: Räume &amp; Heizkörper"));
   assert.ok(html.includes("1 Befunde in den letzten 14 Tagen"));
@@ -290,6 +314,107 @@ assert.ok(antwortText({ art: "geaendert", besteht: true }).includes("besteht abe
   assert.ok(html.includes("Je Kelvin weniger Vorlauf ≈ 2,0 % mehr Effizienz") && html.includes("Propylenglykol 30 %") && !html.includes("5,6"));
   // die große Karte bleibt wie sie war
   assert.deepEqual(new HausanalyseKarte().getGridOptions(), {});
+
+  // Rückfragen an Claude: Marker am Befund und am Bereich, Liste oben, Formulare, Senden, Übernehmen, gelesen
+  const rfAufrufe = [];
+  const jetztIso = new Date().toISOString();
+  const rfDaten = {
+    auftraege: [
+      { id: "h1", bezug: { art: "befund", id: "strom.netz_wallbox", titel: "Netzzähler sieht weniger, als die Wallbox lädt" },
+        text: "Woran liegt das?", status: "beantwortet", beantwortet: jetztIso, antwort: "Der Zähler <misst> zu wenig.\nZweite Zeile.",
+        vorschlaege: [{ art: "befund", befund: "strom.netz_wallbox", antwort: "gewollt", text: "Befund „Netzzähler …“: So gewollt", uebernommen: null }],
+        quellen: [{ titel: "Netzbezug", entitaet: "sensor.netz" }, { titel: "Stromspiegel", url: "https://www.stromspiegel.de" }], gelesen: null },
+      { id: "h2", bezug: { art: "bereich", id: "strom", titel: "Strom & Verbrauch" }, text: "Warum gestern so viel?", status: "faellig",
+        wann: "sofort", starts: 0, erstellt: jetztIso },
+      { id: "h3", bezug: { art: "allgemein", id: "", titel: "Allgemeine Frage" }, text: "Wo sparen?", status: "beantwortet",
+        antwort: "Beim Licht.", beantwortet: jetztIso, gelesen: jetztIso },
+      { id: "h4", bezug: { art: "bereich", id: "messung", titel: "Heizkörper-Messung" }, text: "Was heißt das Ergebnis?", status: "laeuft",
+        gestartet: jetztIso },
+    ],
+    assistent: { da: true, aktiv: true, naechster_lauf: new Date(Date.now() + 3600000).toISOString() },
+    uhrzeiten: { mittag: "12:00", abend: "18:00", morgen: "07:00" }, stunden: [1, 2, 3, 6, 12], sofort: {}, zaehler: { offen: 2, neu: 1 },
+  };
+  const befundStrom = { id: "strom.netz_wallbox", stufe: "warnung", titel: "Netzzähler sieht weniger, als die Wallbox lädt", text: "t" };
+  const hassRf = {
+    states: {
+      "sensor.hausanalyse_status": { state: "warnung", last_updated: "1", attributes: { zusammenfassung: "z", rueckfragen_stand: "s1",
+        bereiche: [{ key: "strom", name: "Strom & Verbrauch", status: "warnung", entity_id: "sensor.hausanalyse_strom" }] } },
+      "sensor.hausanalyse_strom": { state: "warnung", last_updated: "1", attributes: { kennzahlen: [], befunde: [befundStrom] } },
+      "sensor.hausanalyse_heizkoerper_messung": { state: "aus", last_updated: "1", attributes: { titel: "Heizkörper-Messung", knoepfe: [] } },
+    },
+    callWS: async (n) => {
+      rfAufrufe.push(n);
+      if (n.service === "rueckfragen") return { response: rfDaten };
+      if (n.service === "auftrag") return { response: { ok: true, hinweis: "Claude kümmert sich gleich darum – die Antwort erscheint am Ende des Bereichs." } };
+      return { response: {} };
+    },
+    callService: async () => {},
+  };
+  const karteRf = new HausanalyseKarte();
+  karteRf.setConfig({});
+  karteRf.hass = hassRf;
+  await new Promise((fertig) => setTimeout(fertig, 0)); // Laden der Rückfragen abwarten
+  assert.equal(rfAufrufe[0].service, "rueckfragen");
+  html = karteRf.shadowRoot.innerHTML;
+  // oben: Rückfragen an Claude mit Zahl der neuen Antworten, zugeklappt
+  assert.ok(html.includes('data-k="rueckfragen"><summary>') && html.includes("1 neue Antwort · 2 in Arbeit"));
+  assert.ok(html.includes('<ha-icon icon="mdi:robot-outline"></ha-icon>1 neu</span>'));
+  assert.ok(html.includes('data-hilfe="rueckfragen"'));
+  // Marker: am Befund „neue Antwort“, am Bereich nur die Zahl, an der Messung „in Arbeit“
+  assert.ok(html.includes('<span class="t">Netzzähler sieht weniger, als die Wallbox lädt</span><span class="rf-chip neu" title="Neue Antwort von Claude"><ha-icon icon="mdi:robot-outline"></ha-icon>neue Antwort</span>'));
+  assert.ok(html.includes('<span class="rf-chip neu" title="Neue Antwort von Claude"><ha-icon icon="mdi:robot-outline"></ha-icon>1</span><span class="chip"'));
+  assert.ok(html.includes('<span class="rf-chip offen" title="Rückfrage an Claude in Arbeit"><ha-icon icon="mdi:chat-processing-outline"></ha-icon></span><ha-icon class="pfeil"'));
+  // Antwort mit Zeilenumbruch und maskiertem HTML, Quellen, Vorschlag, Weitergeben
+  assert.ok(html.includes("Der Zähler &lt;misst&gt; zu wenig.<br>Zweite Zeile."));
+  assert.ok(html.includes('data-aktion="rf_entitaet" data-id="sensor.netz"') && html.includes('href="https://www.stromspiegel.de"'));
+  assert.ok(html.includes('data-aktion="rf_uebernehmen" data-auftrag="h1" data-nr="0"'));
+  assert.ok(html.includes('data-aktion="rf_kopieren" data-auftrag="h1"') && html.includes('data-aktion="rf_teilen" data-auftrag="h1"'));
+  assert.ok(html.includes('class="auftrag neu" data-auftrag="h1"') && html.includes("Claude wird gestartet …"));
+  // Formulare: Befund, Bereich, Messung, allgemein – mit Auswahl „Wann?“
+  assert.ok(html.includes('data-k="rf|befund:strom.netz_wallbox"') && html.includes('data-k="rf|bereich:strom"'));
+  assert.ok(html.includes("Frage an Claude zu „Strom &amp; Verbrauch“") && html.includes("Frage an Claude zur Heizkörper-Messung"));
+  assert.ok(html.includes('data-k="rf|allgemein"') && html.includes('<option value="sofort" selected>Sofort</option>'));
+  assert.ok(html.includes("Zum Befund <a data-aktion=\"rf_zu\" data-art=\"befund\" data-id=\"strom.netz_wallbox\">"));
+  // Senden: Text, Zeitpunkt und Bezug gehen an den Dienst auftrag; Entwurf weg, Hinweis beim Formular
+  karteRf._rfEntwurf["bereich:strom"] = { text: "Entwurf", wann: "stunden:2" };
+  const formular = { querySelector: (sel) => (sel === "textarea" ? { value: "  Warum war gestern so viel?  " } : { value: "stunden:2" }) };
+  await karteRf._rfFragen({ dataset: { art: "bereich", id: "strom" }, closest: () => formular, disabled: false });
+  let rfDienst = rfAufrufe.filter((n) => n.service === "auftrag").pop();
+  assert.deepEqual(rfDienst.service_data, { aktion: "neu", text: "Warum war gestern so viel?", wann: "stunden", stunden: 2, bereich: "strom" });
+  assert.equal(karteRf._rfEntwurf["bereich:strom"], undefined);
+  assert.ok(karteRf.shadowRoot.innerHTML.includes('<div class="rf-meldung">Claude kümmert sich gleich darum'));
+  assert.equal(rfAufrufe.filter((n) => n.service === "rueckfragen").length, 2);
+  // leere Frage: nur ein Hinweis, kein Dienst
+  const vorher = rfAufrufe.length;
+  await karteRf._rfFragen({ dataset: { art: "allgemein", id: "" }, closest: () => ({ querySelector: () => ({ value: " " }) }) });
+  assert.equal(rfAufrufe.length, vorher);
+  assert.ok(karteRf.shadowRoot.innerHTML.includes("Bitte eine Frage oder einen Auftrag eingeben."));
+  // Vorschlag übernehmen
+  await karteRf._rfAktion({ dataset: { auftrag: "h1", nr: "0" }, disabled: false }, "rf_uebernehmen");
+  rfDienst = rfAufrufe.filter((n) => n.service === "auftrag").pop();
+  assert.deepEqual(rfDienst.service_data, { aktion: "uebernehmen", auftrag: "h1", vorschlag: 0 });
+  // gelesen: einmal melden, Marker weg, bis zum Neuladen grün umrandet
+  karteRf._alsGelesen("h1");
+  karteRf._alsGelesen("h1");
+  const gelesen = rfAufrufe.filter((n) => n.service === "auftrag" && n.service_data.aktion === "gelesen");
+  assert.equal(gelesen.length, 1);
+  assert.deepEqual(gelesen[0].service_data, { aktion: "gelesen", auftrag: "h1" });
+  karteRf._zeichnen();
+  html = karteRf.shadowRoot.innerHTML;
+  assert.ok(!html.includes(">neue Antwort</span>") && !html.includes("1 neu</span>"));
+  assert.ok(html.includes('class="auftrag neu" data-auftrag="h1"'));
+  // Teilen-Text: Bezug, Frage, Antwort, Quellen, Herkunft; Aufgabe mit Tag #Haus
+  const teilen = karteRf._antwortText(rfDaten.auftraege[0]);
+  assert.ok(teilen.startsWith("Befund: Netzzähler sieht weniger, als die Wallbox lädt\n\nFrage:\nWoran liegt das?"));
+  assert.ok(teilen.includes("• Netzbezug (sensor.netz)") && teilen.includes("• Stromspiegel: https://www.stromspiegel.de"));
+  assert.ok(teilen.endsWith("– aus peBs Hausanalyse Live (Home Assistant)"));
+  const vorlage = karteRf._aufgabeVorlage(rfDaten.auftraege[1]);
+  assert.deepEqual([vorlage.titel, vorlage.tags, vorlage.quelle], ["Strom & Verbrauch: Warum gestern so viel?", ["Haus"], "peBs Hausanalyse Live"]);
+  // „rueckfragen: false“ blendet nur den Kasten oben aus
+  karteRf.setConfig({ rueckfragen: false });
+  html = karteRf.shadowRoot.innerHTML;
+  assert.ok(!html.includes('data-k="rueckfragen"') && html.includes('data-k="rf|bereich:strom"'));
+  clearTimeout(karteRf._rfMeldungUhr);
   console.log("Karte: alle Prüfungen bestanden");
 })().catch((err) => {
   console.error(err);

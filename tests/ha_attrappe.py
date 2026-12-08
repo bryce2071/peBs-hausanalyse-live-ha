@@ -136,9 +136,23 @@ class Dienste:
         self.hass = hass
         self.aufrufe: list[tuple[str, str, dict[str, Any]]] = []
         self.registriert: dict[tuple[str, str], Any] = {}
+        self.fremd: dict[tuple[str, str], Any] = {}  # Dienste anderer Integrationen: bekommen die Daten als dict
+
+    def has_service(self, domain: str, dienst: str) -> bool:
+        return (domain, dienst) in self.registriert
+
+    def fremd_anmelden(self, domain: str, dienst: str, funktion: Callable[[dict[str, Any]], Any]) -> None:
+        """Dienst einer anderen Integration nachbilden (z. B. pebs_assistent.claude_starten)."""
+        self.registriert[(domain, dienst)] = funktion
+        self.fremd[(domain, dienst)] = funktion
 
     async def async_call(self, domain: str, dienst: str, daten: dict[str, Any], blocking: bool = False, return_response: bool = False) -> Any:
         self.aufrufe.append((domain, dienst, dict(daten)))
+        if (domain, dienst) in self.fremd:
+            import inspect
+
+            erg = self.fremd[(domain, dienst)](dict(daten))
+            return await erg if inspect.isawaitable(erg) else erg
         eid = daten.get("entity_id")
         if domain == "climate" and dienst == "set_temperature" and eid in self.hass.states.daten:
             z = self.hass.states.daten[eid]
@@ -190,12 +204,31 @@ def zustand_melden(hass: Any, eid: str, state: str) -> None:
             funktion(Event({"entity_id": eid, "new_state": hass.states.get(eid)}))
 
 
+class Eintraege:
+    """config_entries: Einträge je Domain; async_update_entry merkt sich die neuen Optionen."""
+
+    def __init__(self) -> None:
+        self.liste: list[Any] = []
+        self.aktualisiert: list[tuple[Any, dict[str, Any]]] = []
+
+    def async_entries(self, domain: str | None = None) -> list[Any]:
+        return [e for e in self.liste if domain is None or getattr(e, "domain", None) == domain]
+
+    def async_update_entry(self, eintrag: Any, options: dict[str, Any] | None = None, **_: Any) -> bool:
+        if options is not None:
+            eintrag.options = dict(options)
+            self.aktualisiert.append((eintrag, dict(options)))
+        return True
+
+
 class FakeHass:
     def __init__(self) -> None:
         self.states = Zustaende()
         self.services = Dienste(self)
         self.data: dict[str, Any] = {}
-        self.config_entries = types.SimpleNamespace(async_entries=lambda domain: [])
+        self.config_entries = Eintraege()
+        self.spaeter: list[list[Any]] = []  # geplante Aufrufe [fällig um, Aktion]
+        self.intervalle: list[Callable[..., Any]] = []
         self.bus = Bus()
         self.aufgaben: list[Any] = []
         self.config = types.SimpleNamespace(path=lambda *teile: os.path.join(KONFIG_ORDNER, *teile))
@@ -204,6 +237,35 @@ class FakeHass:
 
     async def async_add_executor_job(self, funktion: Callable[..., Any], *args: Any) -> Any:
         return funktion(*args)
+
+    async def zeit_vor(self, **dauer: float) -> int:
+        """Uhr vorstellen und alles ausführen, was bis dahin geplant ist (auch neu geplantes). Anzahl zurück."""
+        import inspect
+
+        ziel = UHR.jetzt + dt.timedelta(**dauer)
+        anzahl = 0
+        while True:
+            faellig = sorted((e for e in self.spaeter if e[0] <= ziel), key=lambda e: e[0])
+            if not faellig:
+                break
+            eintrag = faellig[0]
+            self.spaeter.remove(eintrag)
+            UHR.jetzt = max(UHR.jetzt, eintrag[0])
+            erg = eintrag[1](UHR.jetzt)
+            if inspect.isawaitable(erg):
+                await erg
+            anzahl += 1
+        UHR.jetzt = ziel
+        return anzahl
+
+    async def takt(self) -> None:
+        """Alle Intervall-Aufrufe einmal ausführen."""
+        import inspect
+
+        for aktion in list(self.intervalle):
+            erg = aktion(UHR.jetzt)
+            if inspect.isawaitable(erg):
+                await erg
 
     def async_create_task(self, coro: Any, name: str | None = None) -> Any:
         import asyncio
@@ -403,6 +465,39 @@ def async_dispatcher_send(hass: Any, signal: str, *daten: Any) -> None:
             funktion(*daten)
 
 
+def _abbrechen(hass: Any, eintrag: list[Any]) -> Callable[[], None]:
+    def abbrechen() -> None:
+        if eintrag in getattr(hass, "spaeter", []):
+            hass.spaeter.remove(eintrag)
+
+    return abbrechen
+
+
+def async_call_later(hass: Any, verzoegerung: float, aktion: Callable[..., Any]) -> Callable[[], None]:
+    """Geplanter Aufruf – läuft in Tests erst mit ``hass.zeit_vor``."""
+    if not hasattr(hass, "spaeter"):
+        return lambda: None
+    eintrag = [UHR.jetzt + dt.timedelta(seconds=verzoegerung), aktion]
+    hass.spaeter.append(eintrag)
+    return _abbrechen(hass, eintrag)
+
+
+def async_track_point_in_time(hass: Any, aktion: Callable[..., Any], zeitpunkt: dt.datetime) -> Callable[[], None]:
+    if not hasattr(hass, "spaeter"):
+        return lambda: None
+    eintrag = [zeitpunkt, aktion]
+    hass.spaeter.append(eintrag)
+    return _abbrechen(hass, eintrag)
+
+
+def async_track_time_interval(hass: Any, aktion: Callable[..., Any], intervall: Any = None, **_: Any) -> Callable[[], None]:
+    """Intervall – läuft in Tests erst mit ``hass.takt``."""
+    if not hasattr(hass, "intervalle"):
+        return lambda: None
+    hass.intervalle.append(aktion)
+    return lambda: hass.intervalle.remove(aktion) if aktion in hass.intervalle else None
+
+
 def _entitaeten_register(hass: Any) -> types.SimpleNamespace:
     eintraege = getattr(hass, "registry", {})
     return types.SimpleNamespace(async_get=eintraege.get, entities=eintraege, async_remove=lambda eid: eintraege.pop(eid, None))
@@ -410,7 +505,7 @@ def _entitaeten_register(hass: Any) -> types.SimpleNamespace:
 
 def installieren() -> None:
     _modul("voluptuous", Schema=Schema, Required=Required, Optional=Optional, In=_durchreichen, All=_durchreichen,
-           Coerce=_durchreichen, Range=_durchreichen, Invalid=Exception)
+           Coerce=_durchreichen, Range=_durchreichen, Any=_durchreichen, REMOVE_EXTRA="remove_extra", Invalid=Exception)
     _modul("homeassistant")
     _modul("homeassistant.core", HomeAssistant=FakeHass, callback=callback, ServiceCall=object, ServiceResponse=dict,
            SupportsResponse=SupportsResponse, Event=Event)
@@ -437,8 +532,9 @@ def installieren() -> None:
     _modul("homeassistant.helpers.typing", ConfigType=dict)
     _modul("homeassistant.helpers.dispatcher", async_dispatcher_send=async_dispatcher_send,
            async_dispatcher_connect=async_dispatcher_connect)
-    _modul("homeassistant.helpers.event", async_call_later=lambda *a, **k: (lambda: None),
-           async_track_time_change=lambda *a, **k: (lambda: None), async_track_time_interval=lambda *a, **k: (lambda: None),
+    _modul("homeassistant.helpers.event", async_call_later=async_call_later,
+           async_track_time_change=lambda *a, **k: (lambda: None), async_track_time_interval=async_track_time_interval,
+           async_track_point_in_time=async_track_point_in_time,
            async_track_state_change_event=async_track_state_change_event)
     _modul("homeassistant.helpers.storage", Store=Store)
     _modul("homeassistant.helpers.entity_platform", AddConfigEntryEntitiesCallback=Any)

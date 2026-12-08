@@ -255,6 +255,34 @@
         "propylenglykol": "Propylene glycol",
         "ethylenglykol": "Ethylene glycol"
       }
+    },
+    "auftrag_aktion": {
+      "options": {
+        "neu": "New question",
+        "abbrechen": "Cancel",
+        "entfernen": "Remove",
+        "gelesen": "Mark as read",
+        "uebernehmen": "Apply suggestion",
+        "aufgabe": "Remember task"
+      }
+    },
+    "auftrag_wann": {
+      "options": {
+        "sofort": "Now",
+        "stunden": "In … hours",
+        "mittag": "Today at noon",
+        "abend": "This evening",
+        "morgen": "Tomorrow morning",
+        "lauf": "With the next scheduled run"
+      }
+    },
+    "aufloesung": {
+      "options": {
+        "5min": "5 minutes",
+        "stunde": "Hour",
+        "tag": "Day",
+        "verlauf": "State changes"
+      }
     }
   },
   "services": {
@@ -375,6 +403,122 @@
         "einblenden": {
           "name": "Show again",
           "description": "Analyse and show a hidden appliance again."
+        }
+      }
+    },
+    "auftrag": {
+      "name": "Question to Claude",
+      "description": "Question or request to Claude about a finding, an area or in general – now, later or with the next scheduled run. It is answered by the scheduled Claude task of peBs Assistent. Also: cancel, remove, mark as read, apply a suggestion, remember a task created from the answer.",
+      "fields": {
+        "aktion": {
+          "name": "Action",
+          "description": "neu, abbrechen, entfernen, gelesen, uebernehmen or aufgabe (remember a created task)."
+        },
+        "befund_id": {
+          "name": "Finding",
+          "description": "ID of the finding the question refers to."
+        },
+        "bereich": {
+          "name": "Area",
+          "description": "Area the question refers to (if no finding is given), e.g. strom or messung. Without both: general question."
+        },
+        "text": {
+          "name": "Question or request",
+          "description": "What Claude should answer or look up."
+        },
+        "wann": {
+          "name": "When",
+          "description": "sofort, stunden, mittag, abend, morgen or lauf (with the next scheduled run)."
+        },
+        "stunden": {
+          "name": "In hours",
+          "description": "With wann = stunden: 1 to 48."
+        },
+        "auftrag": {
+          "name": "Question",
+          "description": "ID of the question (to cancel, remove, mark as read, apply)."
+        },
+        "vorschlag": {
+          "name": "Suggestion",
+          "description": "Number of the suggestion (from 0) to apply."
+        },
+        "aufgabe_id": {
+          "name": "Task",
+          "description": "ID of the task in peBs Familienaufgaben created from the answer (with aktion = aufgabe)."
+        },
+        "aufgabe_titel": {
+          "name": "Task title",
+          "description": "Title of the created task (with aktion = aufgabe)."
+        }
+      }
+    },
+    "rueckfragen": {
+      "name": "Questions to Claude (for the card)",
+      "description": "All questions with answers, suggestions and sources, plus the state of peBs Assistent (instant start, next scheduled run)."
+    },
+    "offene_auftraege": {
+      "name": "Open questions (for Claude)",
+      "description": "For the scheduled Claude task: due questions with finding, area, history, settings and the values daten_lesen provides. Fetched ones count as in progress for one hour.",
+      "fields": {
+        "max": {
+          "name": "At most",
+          "description": "This many questions at once (1–5)."
+        },
+        "nur_anzahl": {
+          "name": "Count only",
+          "description": "Only the number of due questions – without fetching them."
+        }
+      }
+    },
+    "auftrag_speichern": {
+      "name": "Save answer (for Claude)",
+      "description": "For the scheduled Claude task: save the answer to a question with suggestions and sources.",
+      "fields": {
+        "auftrag": {
+          "name": "Question",
+          "description": "ID h… from offene_auftraege."
+        },
+        "antwort": {
+          "name": "Answer",
+          "description": "Answer in plain German, result first."
+        },
+        "vorschlaege": {
+          "name": "Suggestions",
+          "description": "List: answer or hide a finding, enter appliance data, change a setting – applied in the card."
+        },
+        "quellen": {
+          "name": "Sources",
+          "description": "List with titel and url or entitaet."
+        }
+      }
+    },
+    "daten_lesen": {
+      "name": "Read values (for Claude)",
+      "description": "For the scheduled Claude task: meters (consumption per period), measurements (mean, minimum, maximum) and state changes fetched by the analysis – read only.",
+      "fields": {
+        "entitaet": {
+          "name": "Entity",
+          "description": "Entity from daten in offene_auftraege."
+        },
+        "feld": {
+          "name": "Field",
+          "description": "Instead of the entity, the settings field, e.g. netz_bezug."
+        },
+        "aufloesung": {
+          "name": "Resolution",
+          "description": "5min (8 days), stunde (36 days), tag (up to 400 days, otherwise from the hourly values) or verlauf (state changes)."
+        },
+        "von": {
+          "name": "From",
+          "description": "Date YYYY-MM-DD or time YYYY-MM-DDThh:mm."
+        },
+        "bis": {
+          "name": "To",
+          "description": "Date YYYY-MM-DD (inclusive) or time; empty = now."
+        },
+        "max": {
+          "name": "At most",
+          "description": "This many rows (1–1000, default 500); more: the newest."
         }
       }
     }

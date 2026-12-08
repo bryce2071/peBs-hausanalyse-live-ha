@@ -29,10 +29,12 @@ from .analyse import messung, motor
 from .analyse import verlauf as befund_verlauf
 from .analyse.basis import Daten
 from .analyse.energie import GERAETE_ARTEN, GERAETE_NAMEN, geraet_slug
+from .auftraege import Rueckfragen
 from .const import (
     ANALYSE_MINUTE,
     DATEI_ORDNER,
     DOMAIN,
+    FELDER,
     GERAET,
     GERAETE_DATEN_FELDER,
     LIVE_MINUTEN,
@@ -73,6 +75,8 @@ class Hausanalyse:
         self._abmelden: list[Any] = []
         self._fuehler_ids: frozenset[str] = frozenset()
         self._fuehler_ab: Any = None
+        # Rückfragen an Claude (eigene Datei, beantwortet von der Claude-Aufgabe des peBs Assistenten)
+        self.rueckfragen = Rueckfragen(self)
 
     # ------------------------------------------------------------------ Start und Stopp
 
@@ -97,6 +101,7 @@ class Hausanalyse:
             self.zustand.update(gespeichert)
         self.zustand["messung"] = messung.gueltig(self.zustand.get("messung"))
         self.befund_verlauf = befund_verlauf.gueltig(await self.verlauf_speicher.async_load())
+        await self.rueckfragen.async_laden()
 
     async def async_start(self) -> None:
         await self.async_laden()
@@ -116,12 +121,14 @@ class Hausanalyse:
             async_track_time_interval(self.hass, self._live, dt.timedelta(minutes=LIVE_MINUTEN), name=f"{DOMAIN} live")
         )
         self._abmelden.append(async_call_later(self.hass, START_VERZOEGERUNG_S, self._erster_lauf))
+        self.rueckfragen.async_start()
 
     @callback
     def async_stop(self) -> None:
         for abmelden in self._abmelden:
             abmelden()
         self._abmelden.clear()
+        self.rueckfragen.async_stop()
         if self._fuehler_ab:
             self._fuehler_ab()
             self._fuehler_ab = None
@@ -289,6 +296,22 @@ class Hausanalyse:
         """Beim Entladen sofort speichern (sonst gingen die letzten Sekunden verloren)."""
         await self.verlauf_speicher.async_save(self.befund_verlauf)
         await self.speicher.async_save(dict(self.zustand))
+        await self.rueckfragen.async_speichern()
+
+    @property
+    def alle_befunde(self) -> list[dict[str, Any]]:
+        """Alle Befunde des letzten Laufs – auch ausgeblendete und die als geändert gemeldeten."""
+        return self._alle_befunde or [b for bereich in (self.ergebnis.get("bereiche") or {}).values()
+                                      for b in bereich.get("befunde") or []]
+
+    async def async_einstellung(self, feld: str, wert: Any) -> None:
+        """Eine Einstellung der Integration ändern (aus einem übernommenen Vorschlag von Claude). Der Wert ist schon
+        geprüft und im gespeicherten Format; die Integration startet danach mit der neuen Einstellung neu."""
+        if feld not in FELDER:
+            raise ValueError(f"Unbekannte Einstellung „{feld}“.")
+        optionen = {**dict(self.entry.options or {}), feld: wert}
+        _LOGGER.info("Einstellung %s geändert (Vorschlag aus einer Rückfrage an Claude)", feld)
+        self.hass.config_entries.async_update_entry(self.entry, options=optionen)
 
     def naechste_analyse(self) -> dt.datetime:
         jetzt = dt_util.now()

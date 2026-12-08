@@ -8,7 +8,7 @@ from typing import Any
 DOMAIN = "pebs_hausanalyse"
 NAME = "peBs Hausanalyse Live"
 GERAET = "Hausanalyse Live"
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 REPO = "https://github.com/bryce2071/peBs-hausanalyse-live-ha"
 
 # Karte (wird von der Integration ausgeliefert und auf allen Dashboards geladen)
@@ -45,6 +45,37 @@ TYPENSCHILD_URL = "/api/pebs_hausanalyse/typenschild/{geraet}"
 DATEI_ORDNER = "pebs_hausanalyse"
 TYPENSCHILD_MAX_BYTES = 15 * 1024 * 1024
 MESSUNG_AKTIONEN = ("starten", "weiter", "neu_zuordnen", "rundgang", "beenden", "abbrechen")
+
+# Rückfragen an Claude – beantwortet von der geplanten Claude-Aufgabe des peBs Assistenten (dieselbe, die dort die
+# Dokumente auswertet). Sofort-Start über dessen Dienst claude_starten (der API-Token liegt nur dort).
+DIENST_AUFTRAG = "auftrag"  # Karte: Rückfrage stellen, abbrechen, entfernen, gelesen, Vorschlag übernehmen, Aufgabe merken
+DIENST_RUECKFRAGEN = "rueckfragen"  # Karte: alle Rückfragen mit Stand des Assistenten
+DIENST_OFFENE_AUFTRAEGE = "offene_auftraege"  # Claude-Aufgabe: fällige Rückfragen mit allem Zusammenhang
+DIENST_AUFTRAG_SPEICHERN = "auftrag_speichern"  # Claude-Aufgabe: Antwort mit Vorschlägen und Quellen speichern
+DIENST_DATEN_LESEN = "daten_lesen"  # Claude-Aufgabe: Messwerte und Zählerstände der Hausanalyse lesen (nur lesen)
+AUFTRAG_AKTIONEN = ("neu", "abbrechen", "entfernen", "gelesen", "uebernehmen", "aufgabe")
+SIGNAL_RUECKFRAGEN = f"{DOMAIN}_rueckfragen"  # Rückfragen geändert – nur der Status-Sensor schreibt neu
+ASSISTENT_DOMAIN = "pebs_assistent"
+ASSISTENT_STARTEN = "claude_starten"  # ab peBs Assistent 1.4.0: Start mit Sammelpause, nach laufendem Lauf, Grenze
+ASSISTENT_STATUS = "claude_status"  # Sofort-Start möglich, Lauf unterwegs, wartende Start-Bitten
+ASSISTENT_SENSOR = "sensor.pebs_assistent_in_arbeit"  # sofort_start, letzte_auswertung, naechster_lauf, wartet_…
+AUFTRAG_UHRZEITEN = {"mittag": "12:00", "abend": "18:00", "morgen": "07:00"}  # heute Mittag, heute Abend, morgen früh
+AUFTRAG_STUNDEN = (1, 2, 3, 6, 12)  # Auswahl „in … Stunden“ in der Karte (der Dienst nimmt 1–48)
+AUFTRAG_LAEUFT_S = 60 * 60  # so lange gilt eine abgeholte Rückfrage als in Arbeit; danach ist sie wieder fällig
+MAX_AUFTRAG_VERSUCHE = 3  # so oft wird eine Rückfrage abgeholt, danach gilt sie als gescheitert
+MAX_SOFORT_JE_AUFTRAG = 2  # Sofort-Starts je Rückfrage, danach wartet sie auf den nächsten geplanten Lauf
+MAX_AUFTRAEGE_JE_BEZUG = 20  # erledigte Rückfragen je Befund bzw. Bereich
+MAX_AUFTRAEGE = 300
+AUFTRAEGE_AUFHEBEN_TAGE = 400
+MAX_AUFTRAEGE_JE_ABRUF = 3
+SOFORT_PAUSE_S = 30  # sammeln, damit mehrere Rückfragen kurz hintereinander nur einen Lauf starten
+SOFORT_NACH_LAUF_S = 20  # nach der Meldung eines Laufs: noch offene Rückfragen erneut starten
+SOFORT_LAEUFT_S = 20 * 60  # so lange gilt ein von hier gestarteter Lauf als unterwegs, wenn er sich nicht meldet
+SOFORT_VORRANG_S = 20 * 60  # warten Dokumente im Assistenten, startet er selbst – so lange nicht zusätzlich starten
+SOFORT_FEHLER_PAUSE_S = 30 * 60
+SOFORT_MAX_STUNDE = 4  # eigene Bremse
+RUECKFRAGEN_TAKT_S = 300
+DATEN_MAX_ZEILEN = 1000  # höchstens so viele Zeilen gibt daten_lesen auf einmal zurück
 
 
 @dataclass(frozen=True)

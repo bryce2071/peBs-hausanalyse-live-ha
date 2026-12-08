@@ -18,7 +18,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .analyse import messung
 from .analyse.basis import RANG, STUFEN
 from .analyse.motor import BEREICHE, NAMEN
-from .const import DOMAIN, KENNZAHLEN, SIGNAL_NEU, VERSION
+from .const import DOMAIN, KENNZAHLEN, SIGNAL_NEU, SIGNAL_RUECKFRAGEN, VERSION
+from .rueckfragen import zaehler
 from .koordinator import Hausanalyse
 
 STUFEN_OPTIONEN = [*STUFEN, "inaktiv"]
@@ -54,15 +55,21 @@ class Basis(SensorEntity):
 
 
 class StatusSensor(Basis):
-    """Gesamtzustand des Hauses: ok, info, hinweis, warnung oder alarm – mit Zusammenfassung."""
+    """Gesamtzustand des Hauses: ok, info, hinweis, warnung oder alarm – mit Zusammenfassung. Dazu der Stand der
+    Rückfragen an Claude (offen, neue Antworten, Stand zum Neuladen in der Karte)."""
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = STUFEN_OPTIONEN
     _attr_translation_key = "stufe"
-    _unrecorded_attributes = frozenset({"bereiche", "wichtigste", "analyse"})
+    _unrecorded_attributes = frozenset({"bereiche", "wichtigste", "analyse", "rueckfragen_stand", "rueckfragen_offen",
+                                        "rueckfragen_neu"})
 
     def __init__(self, a: Hausanalyse) -> None:
         super().__init__(a, "status", "Status", "mdi:home-search-outline")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_RUECKFRAGEN, self._neu))
 
     @property
     def native_value(self) -> str | None:
@@ -94,6 +101,7 @@ class StatusSensor(Basis):
             {k: b.get(k) for k in ("id", "bereich", "stufe", "titel", "symbol", "kosten_kurz")}
             for b in (e.get("befunde") or []) if RANG.get(b.get("stufe"), 0) >= RANG["hinweis"]
         ][:8]
+        rf = zaehler(self.a.rueckfragen.liste)
         return {
             "status_text": e.get("status_text"),
             "zusammenfassung": e.get("zusammenfassung"),
@@ -104,6 +112,9 @@ class StatusSensor(Basis):
             "analyse": self.a.status,
             "bereiche": bereiche,
             "wichtigste": wichtig,
+            "rueckfragen_stand": self.a.rueckfragen.stand,
+            "rueckfragen_offen": rf["offen"],
+            "rueckfragen_neu": rf["neu"],
         }
 
 

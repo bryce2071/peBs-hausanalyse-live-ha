@@ -10,3 +10,24 @@
 - Nach dem Push auf `main` legt die Action „Release“ (`.github/workflows/release.yml`) Tag und GitHub-Release mit dieser Nummer an (ohne „v“, z. B. `1.4.0`). Die Commit-Texte seit dem letzten Release werden zu den Release-Notes, die Home Assistant im Update-Dialog zeigt – deshalb als Betreff „x.y.z: Was ist neu“ und darunter kurz auf Deutsch, was sich ändert.
 - Ohne neue Nummer gibt es kein Release, und der Marketplace in Home Assistant bietet kein Update an; die Action schlägt dann fehl. Tags und Releases nicht von Hand anlegen oder verschieben.
 - In Home Assistant installieren: warten, bis GitHub das Release in der Liste zeigt (`gh api repos/bryce2071/peBs-hausanalyse-live-ha/releases --jq '.[0].tag_name'` ergibt `x.y.z`; das dauert manchmal einige Minuten, vorher sieht es der Marketplace nicht), dann im Marketplace `update_information` und `download` für dieses Repo, danach Home Assistant neu starten.
+
+## Erklärungen in der Karte
+
+- Jede neue oder geänderte Funktion auch in den zugeklappten Erklärungen der Karte beschreiben – „Wichtig zu wissen“
+  (`_hilfeAllgemein`), „So funktioniert's“ (`_hilfeBefunde`), bei der Messung `_hilfeMessung` und bei den Rückfragen
+  `_hilfeRueckfragen` –, damit man sie später nachlesen kann.
+- Auf jeder beteiligten Seite: Nutzt eine Funktion eine andere Integration (z. B. „Als Aufgabe“ → peBs
+  Familienaufgaben, Sofort-Start → peBs Assistent), auch dort in deren Karte erklären.
+
+## Rückfragen an Claude
+
+- Reine Logik ohne Home Assistant in `rueckfragen.py` (Zeitpunkte, Start-Entscheidung, Antworten und Vorschläge prüfen,
+  Zusammenhang für die Aufgabe, Werte für `daten_lesen`); der Home-Assistant-Teil in `auftraege.py` (eigener Speicher
+  `pebs_hausanalyse.<eintrag>.rueckfragen`, Dienste, Zeitplan, Sofort-Start über `pebs_assistent.claude_starten` und
+  `claude_status`). Getestet in `tests/test_rueckfragen.py` mit den Attrappen aus `tests/ha_attrappe.py`.
+- Beantwortet werden die Rückfragen von der geplanten Claude-Aufgabe des peBs Assistenten (Repo peBs-Assistent,
+  Vorlage `docs/auswertung-vorlage.md`). Ändern sich die Dienste `offene_auftraege`, `daten_lesen`, `auftrag_speichern`
+  oder ihre Felder: `docs/rueckfragen-vorlage.md`, die Vorlage im Assistenten und die Anweisung der eingerichteten
+  Aufgaben (planmäßig und Sofort) mit anpassen.
+- Der Assistent fragt vor dem Start `offene_auftraege` mit `nur_anzahl` ab – diese Antwort (`anzahl_offen`) muss bleiben.
+- Das Repo ist öffentlich: in Tests und Beispielen nur erfundene Werte.

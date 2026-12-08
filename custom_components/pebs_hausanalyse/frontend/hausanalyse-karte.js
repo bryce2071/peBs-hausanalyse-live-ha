@@ -7,7 +7,8 @@
  * Rückfragen an Claude (allgemein, je Bereich, je Befund, zur Messung) über den Dienst auftrag; beantwortet werden sie
  * von der geplanten Claude-Aufgabe des peBs Assistenten. Geladen werden sie mit dem Dienst rueckfragen, sobald sich
  * rueckfragen_stand am Status-Sensor ändert. Antworten lassen sich kopieren, teilen (Android: Auswahl der App) und als
- * Aufgabe in peBs Familienaufgaben anlegen (deren Formular, vorausgefüllt über dieser Seite).
+ * Aufgabe in peBs Familienaufgaben anlegen (deren Formular, vorausgefüllt über dieser Seite). Dieselben Knöpfe haben
+ * jeder Befund (auch im Verlauf) und das Ergebnis der Heizkörper-Messung (Baustein „Weitergeben“).
  *
  *   type: custom:hausanalyse-karte
  *   titel: Hausanalyse             # optional
@@ -25,7 +26,7 @@
  */
 
 (() => {
-  const VERSION = "1.12.1";
+  const VERSION = "1.13.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -1009,6 +1010,332 @@
     + "ha-icon, ha-svg-icon, ha-state-icon, ha-icon-button, ha-button, mwc-button, ha-switch, ha-checkbox, ha-radio, ha-slider, ha-select";
   // ------------------------------------------------------------------ Ende „Markieren und kopieren“
 
+  // ------------------------------------------------------------------ Weitergeben (gleich in allen peBs-Karten)
+  // Unter Einschätzungen – Befunden, Hinweisen, Empfehlungen, Auswertungen und Antworten von Claude – stehen drei Knöpfe:
+  // „Kopieren“ legt Titel und Text in die Zwischenablage (auch ohne HTTPS). „Teilen“ schickt sie an eine App: in der
+  // Android-App von Home Assistant über die Android-Auswahl „Teilen mit …“ (ein intent:-Link, den die App an Android
+  // weiterreicht), im Browser mit HTTPS über die Teilen-Funktion des Systems, sonst wird kopiert. „Als Aufgabe“ öffnet das
+  // Formular „Neue Aufgabe“ von peBs Familienaufgaben vorausgefüllt über der Seite (ohne Familienaufgaben fehlt der Knopf).
+  // Angelegte Aufgaben merkt sich der Baustein auf diesem Gerät; in der Leiste steht dann „Als Aufgabe angelegt: …“ mit Link.
+  // Karte: PebsWeitergeben.knoepfe(this, { id, titel, text, quelle, tags, aufgabe, notiz, kopieren, betreff }) gibt die
+  // Leiste als HTML zurück – id = fester Schlüssel des Eintrags (sonst der Titel), quelle = Name der Integration, aufgabe =
+  // Titel der Aufgabe (sonst titel), notiz = Notiz der Aufgabe (sonst Titel, Text und Herkunft), kopieren = nur dieser Text
+  // beim Kopieren. Die Klicks fängt der Baustein selbst an this.shadowRoot ab, in der Erfassungsphase – so klappt ein
+  // umgebender Klick-Bereich nichts auf oder zu. PebsWeitergeben.text(...teile) setzt Zeilen ohne leere Teile zusammen.
+  class PebsWeitergeben {
+    static knoepfe(karte, e, opt = {}) {
+      if (!karte || !e || !(e.titel || e.text)) return "";
+      const k = PebsWeitergeben.schluessel(e);
+      PebsWeitergeben.ablegen(karte, k, e);
+      PebsWeitergeben.binden(karte);
+      const esc = PebsWeitergeben.esc;
+      const knopf = (art, icon, text, hinweis) => `<button type="button" class="pebs-wg-knopf" data-pebs-wg="${art}" data-pebs-wg-k="${k}" title="${esc(hinweis)}"><ha-icon icon="${icon}"></ha-icon><span>${text}</span></button>`;
+      return `<div class="pebs-wg${opt.klasse ? ` ${esc(opt.klasse)}` : ""}" data-pebs-wg-leiste="${k}">`
+        + knopf("kopieren", "mdi:content-copy", "Kopieren", "Text in die Zwischenablage kopieren")
+        + knopf("teilen", "mdi:share-variant", "Teilen", "An eine App senden, z. B. WhatsApp oder E-Mail")
+        + (PebsWeitergeben.aufgabenDa(karte) ? knopf("aufgabe", "mdi:clipboard-plus-outline", "Als Aufgabe", "Als Aufgabe in peBs Familienaufgaben anlegen – das Formular öffnet sich vorausgefüllt") : "")
+        + PebsWeitergeben.angelegtHtml(k) + "</div>";
+    }
+
+    // Zeilen zusammensetzen: leere Teile fallen weg, Listen werden aufgelöst
+    static text(...teile) {
+      return teile.flat(3).map((t) => (t === null || t === undefined || t === false ? "" : String(t).trim())).filter(Boolean).join("\n");
+    }
+
+    static schluessel(e) {
+      const s = `${e.quelle || ""}|${e.id || e.titel || e.text || ""}`;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < s.length; i += 1) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return `w${h.toString(36)}`;
+    }
+
+    static ablegen(karte, k, e) {
+      if (!karte.__pebsWg) karte.__pebsWg = new Map();
+      const m = karte.__pebsWg;
+      m.delete(k);
+      m.set(k, e);
+      if (m.size > 600) [...m.keys()].slice(0, 300).forEach((alt) => m.delete(alt));
+    }
+
+    static binden(karte) {
+      const w = karte.shadowRoot;
+      if (!w || typeof w.addEventListener !== "function") return;
+      if (!w.__pebsWgBlatt) {
+        try {
+          w.__pebsWgBlatt = new CSSStyleSheet();
+          w.__pebsWgBlatt.replaceSync(PebsWeitergeben.STIL);
+        } catch (x) {
+          w.__pebsWgBlatt = "ohne"; // ältere Browser: ohne eigenen Stil
+        }
+      }
+      // Setzt eine Karte ihre Stile später neu, den eigenen wieder dazunehmen
+      if (w.__pebsWgBlatt !== "ohne" && Array.isArray(w.adoptedStyleSheets) && !w.adoptedStyleSheets.includes(w.__pebsWgBlatt)) {
+        try {
+          w.adoptedStyleSheets = [...w.adoptedStyleSheets, w.__pebsWgBlatt];
+        } catch (x) {
+          /* ohne eigenen Stil */
+        }
+      }
+      if (w.__pebsWgAn) return;
+      w.__pebsWgAn = true;
+      w.addEventListener("click", (ev) => {
+        const el = ev.target && ev.target.closest ? ev.target.closest("[data-pebs-wg]") : null;
+        if (!el) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        PebsWeitergeben.klick(karte, el);
+      }, true);
+    }
+
+    static async klick(karte, el) {
+      const art = el.dataset.pebsWg;
+      if (art === "oeffnen") {
+        PebsWeitergeben.navigieren(el.getAttribute("href"));
+        return;
+      }
+      if (el.disabled) return;
+      const k = el.dataset.pebsWgK;
+      const e = karte.__pebsWg && karte.__pebsWg.get(k);
+      if (!e) return;
+      if (art === "kopieren") {
+        const ok = await PebsWeitergeben.kopieren(PebsWeitergeben.kopierText(e));
+        PebsWeitergeben.meldung(karte, el, ok ? "Kopiert" : "Kopieren ging nicht", ok);
+      } else if (art === "teilen") {
+        await PebsWeitergeben.teilen(karte, el, e);
+      } else if (art === "aufgabe") {
+        await PebsWeitergeben.alsAufgabe(karte, el, e, k);
+      }
+    }
+
+    static kopierText(e) {
+      if (e.kopieren !== undefined && e.kopieren !== null) return String(e.kopieren);
+      return [e.titel, e.text].map((x) => String(x || "").trim()).filter(Boolean).join("\n\n");
+    }
+
+    static teilText(e) {
+      const teile = [e.titel, e.text].map((x) => String(x || "").trim()).filter(Boolean);
+      if (e.quelle) teile.push(`– aus ${e.quelle} (Home Assistant)`);
+      return teile.join("\n\n");
+    }
+
+    static kuerzen(t, n) {
+      const x = String(t || "").trim();
+      return x.length <= n ? x : `${x.slice(0, n - 1).trimEnd()}…`;
+    }
+
+    // Zwischenablage – ohne HTTPS (lokale Adresse, VPN) gibt es navigator.clipboard nicht, dann über ein Textfeld
+    static async kopieren(text) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (x) {
+        /* weiter mit dem alten Weg */
+      }
+      const feld = document.createElement("textarea");
+      feld.value = text;
+      feld.setAttribute("readonly", "");
+      feld.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;";
+      document.body.appendChild(feld);
+      feld.select();
+      try {
+        feld.setSelectionRange(0, text.length);
+      } catch (x) {
+        /* nicht überall nötig */
+      }
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (x) {
+        ok = false;
+      }
+      feld.remove();
+      return ok;
+    }
+
+    // Android-App von Home Assistant (WebView mit der Schnittstelle „externalApp“)
+    static androidApp() {
+      const ua = (typeof navigator !== "undefined" && navigator.userAgent) || "";
+      return !!window.externalApp || (/Android/i.test(ua) && /Home ?Assistant\//i.test(ua));
+    }
+
+    // Die WebView der Android-App kennt navigator.share nicht – dort öffnet ein intent:-Link die Auswahl „Teilen mit …“
+    static async teilen(karte, el, e) {
+      const titel = e.betreff || e.titel || "";
+      const text = PebsWeitergeben.teilText(e);
+      if (PebsWeitergeben.androidApp()) {
+        const k = encodeURIComponent;
+        window.location.href = `intent:#Intent;action=android.intent.action.SEND;type=text/plain;S.android.intent.extra.SUBJECT=${k(titel)};S.android.intent.extra.TEXT=${k(text)};end`;
+        return;
+      }
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: titel, text });
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return; // Auswahl geschlossen
+        }
+      }
+      const ok = await PebsWeitergeben.kopieren(text);
+      PebsWeitergeben.meldung(karte, el, ok ? "Kopiert – in der App einfügen" : "Teilen geht hier nicht", ok);
+    }
+
+    static aufgabenDa(karte) {
+      const h = karte && karte._hass;
+      return !!((h && h.services && h.services.familienaufgaben)
+        || (typeof customElements !== "undefined" && customElements.get(PebsWeitergeben.FA_KARTE)));
+    }
+
+    // Sprunglink zur Aufgabe auf der Seite mit der Karte von peBs Familienaufgaben (Option „Link“ der Integration)
+    static faLink(hass, id) {
+      const st = (hass && hass.states) || {};
+      let s = st["sensor.familienaufgaben"];
+      if (!s) {
+        const n = Object.keys(st).find((x) => x.startsWith("sensor.familienaufgaben") && "in_planung" in ((st[x] && st[x].attributes) || {}));
+        s = n ? st[n] : null;
+      }
+      const basis = (s && s.attributes && s.attributes.link) || "/familienaufgaben";
+      return `${basis}${basis.includes("?") ? "&" : "?"}aufgabe=${encodeURIComponent(id)}`;
+    }
+
+    // Formular von peBs Familienaufgaben vorausgefüllt über dieser Seite (ab Familienaufgaben 1.10.0); ältere Fassungen
+    // legen nach Rückfrage direkt an. Abbrechen, Schließen oder die Zurück-Taste legen nichts an.
+    static async alsAufgabe(karte, el, e, k) {
+      const hass = karte._hass;
+      const vorlage = {
+        titel: PebsWeitergeben.kuerzen(String(e.aufgabe || e.titel || e.text || "").replace(/\s+/g, " "), 120),
+        notiz: PebsWeitergeben.kuerzen(e.notiz || PebsWeitergeben.teilText(e), 5000),
+        tags: Array.isArray(e.tags) ? e.tags : e.tags ? [e.tags] : [],
+        quelle: e.quelle || "",
+      };
+      const K = typeof customElements !== "undefined" ? customElements.get(PebsWeitergeben.FA_KARTE) : null;
+      let r = null;
+      el.disabled = true;
+      try {
+        if (K && typeof K.neueAufgabe === "function") {
+          r = await K.neueAufgabe(hass, vorlage); // null = abgebrochen
+        } else if (hass && hass.services && hass.services.familienaufgaben && hass.services.familienaufgaben.speichern) {
+          // eslint-disable-next-line no-alert
+          if (!confirm(`Aufgabe „${vorlage.titel}“ in peBs Familienaufgaben anlegen?`)) return;
+          const w = await hass.callWS({ type: "call_service", domain: "familienaufgaben", service: "speichern", service_data: { aufgabe: { titel: vorlage.titel, notiz: vorlage.notiz, tags: vorlage.tags } }, return_response: true });
+          const a = (w && w.response) || {};
+          if (!a.ok || !a.aufgabe) throw new Error(a.fehler || "Speichern ging nicht.");
+          r = { id: a.aufgabe.id, titel: a.aufgabe.titel };
+          PebsWeitergeben.meldung(karte, el, "Aufgabe angelegt", true);
+        } else {
+          PebsWeitergeben.meldung(karte, el, "peBs Familienaufgaben fehlt", false);
+        }
+      } catch (err) {
+        PebsWeitergeben.meldung(karte, el, `Ging nicht: ${(err && err.message) || err}`, false);
+      } finally {
+        el.disabled = false;
+      }
+      if (r && r.id) {
+        PebsWeitergeben.merken(k, { id: r.id, titel: r.titel || vorlage.titel, link: r.link || PebsWeitergeben.faLink(hass, r.id) });
+        PebsWeitergeben.angelegtZeigen(karte, k);
+      }
+    }
+
+    // Angelegte Aufgaben je Eintrag – nur auf diesem Gerät (Browser bzw. App)
+    static gemerkt() {
+      if (!PebsWeitergeben.liste) {
+        let d = {};
+        try {
+          d = JSON.parse(window.localStorage.getItem(PebsWeitergeben.SPEICHER) || "{}") || {};
+        } catch (x) {
+          d = {};
+        }
+        PebsWeitergeben.liste = d && typeof d === "object" ? d : {};
+      }
+      return PebsWeitergeben.liste;
+    }
+
+    static merken(k, a) {
+      PebsWeitergeben.liste = null; // andere Karten haben vielleicht inzwischen etwas gemerkt
+      const d = PebsWeitergeben.gemerkt();
+      d[k] = { ...a, zeit: Date.now() };
+      const alle = Object.entries(d);
+      if (alle.length > 300) alle.sort((x, y) => (x[1].zeit || 0) - (y[1].zeit || 0)).slice(0, alle.length - 300).forEach(([n]) => delete d[n]);
+      try {
+        window.localStorage.setItem(PebsWeitergeben.SPEICHER, JSON.stringify(d));
+      } catch (x) {
+        /* ohne Speicher nur bis zum Neuladen */
+      }
+    }
+
+    static angelegtHtml(k) {
+      const a = PebsWeitergeben.gemerkt()[k];
+      if (!a || !a.link) return "";
+      const esc = PebsWeitergeben.esc;
+      return `<span class="pebs-wg-angelegt"><ha-icon icon="mdi:clipboard-check-outline"></ha-icon><span>Als Aufgabe angelegt: <a href="${esc(a.link)}" data-pebs-wg="oeffnen" title="In peBs Familienaufgaben öffnen">${esc(a.titel || "öffnen")}</a></span></span>`;
+    }
+
+    static angelegtZeigen(karte, k) {
+      const w = karte.shadowRoot;
+      if (!w || typeof w.querySelectorAll !== "function") return;
+      w.querySelectorAll(`[data-pebs-wg-leiste="${k}"]`).forEach((l) => {
+        const alt = l.querySelector(".pebs-wg-angelegt");
+        if (alt) alt.remove();
+        l.insertAdjacentHTML("beforeend", PebsWeitergeben.angelegtHtml(k));
+      });
+    }
+
+    // Kurze Rückmeldung am Knopf (ist er inzwischen neu gezeichnet, am neuen)
+    static meldung(karte, el, text, ok = true) {
+      const w = karte.shadowRoot;
+      if (el && !el.isConnected && w && typeof w.querySelector === "function") {
+        el = w.querySelector(`[data-pebs-wg="${el.dataset.pebsWg}"][data-pebs-wg-k="${el.dataset.pebsWgK}"]`) || el;
+      }
+      if (!el || !el.isConnected) return;
+      if (el.__pebsWgVorher === undefined) el.__pebsWgVorher = el.innerHTML;
+      el.innerHTML = `<ha-icon icon="${ok ? "mdi:check" : "mdi:alert-circle-outline"}"></ha-icon><span>${PebsWeitergeben.esc(text)}</span>`;
+      el.classList.toggle("pebs-wg-ok", !!ok);
+      el.classList.toggle("pebs-wg-fehler", !ok);
+      clearTimeout(el.__pebsWgUhr);
+      el.__pebsWgUhr = setTimeout(() => {
+        el.innerHTML = el.__pebsWgVorher;
+        el.__pebsWgVorher = undefined;
+        el.classList.remove("pebs-wg-ok", "pebs-wg-fehler");
+      }, 2500);
+    }
+
+    static navigieren(pfad) {
+      if (!pfad) return;
+      if (/^https?:/i.test(pfad)) {
+        window.open(pfad, "_blank", "noopener");
+        return;
+      }
+      window.history.pushState(null, "", pfad);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    }
+
+    static esc(s) {
+      return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+  }
+  PebsWeitergeben.FA_KARTE = "familienaufgaben-karte";
+  PebsWeitergeben.SPEICHER = "pebs-weitergeben-aufgaben";
+  PebsWeitergeben.liste = null;
+  PebsWeitergeben.STIL = `.pebs-wg { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0 2px; }
+    .pebs-wg-knopf { all:unset; box-sizing:border-box; display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:4px 12px;
+      border-radius:16px; border:1px solid var(--divider-color, #ddd); font:inherit; font-size:.85rem; line-height:1.2; white-space:nowrap;
+      color:var(--primary-color, #03a9f4); background:transparent; cursor:pointer; -webkit-user-select:none; user-select:none; }
+    .pebs-wg-knopf ha-icon { --mdc-icon-size:18px; width:18px; height:18px; display:inline-flex; }
+    .pebs-wg-knopf:hover { background:rgba(var(--rgb-primary-color, 3, 169, 244), .08); }
+    .pebs-wg-knopf:focus-visible { outline:2px solid var(--primary-color, #03a9f4); outline-offset:1px; }
+    .pebs-wg-knopf[disabled] { opacity:.55; cursor:progress; }
+    .pebs-wg-knopf.pebs-wg-ok { color:var(--success-color, #43a047); border-color:currentColor; }
+    .pebs-wg-knopf.pebs-wg-fehler { color:var(--error-color, #db4437); border-color:currentColor; white-space:normal; }
+    .pebs-wg-angelegt { flex-basis:100%; display:flex; align-items:center; gap:6px; font-size:.82rem; color:var(--secondary-text-color, #727272); }
+    .pebs-wg-angelegt ha-icon { --mdc-icon-size:16px; width:16px; height:16px; display:inline-flex; color:var(--success-color, #43a047); }
+    .pebs-wg-angelegt a { color:var(--primary-color, #03a9f4); cursor:pointer; text-decoration:none; }
+    @media print { .pebs-wg { display:none !important; } }`;
+  // ------------------------------------------------------------------ Ende „Weitergeben“
+
   class HausanalyseKarte extends HTMLElement {
     // Rückmeldung beim Speichern (Knopf blinkt, dann ✓ oder ✗)
     get _sp() {
@@ -1203,6 +1530,7 @@
         "Was an Zählern und Sensoren fehlt, wird ausgelassen. Welche genutzt werden, legst du unter Einstellungen → Geräte &amp; Dienste → peBs Hausanalyse Live → Konfigurieren fest.",
         "Bereiche mit Warnung oder Störung sind beim Öffnen aufgeklappt, die übrigen zu.",
         "<b>Rückfragen an Claude</b> – allgemein, zu jedem Bereich, jedem Befund und zur Heizkörper-Messung – beantwortet die Claude-Aufgabe des peBs Assistenten. Claude liest dafür die Analyse und die Messwerte (nur lesen) und ändert nichts selbst; Einzelheiten stehen bei „Rückfragen an Claude“.",
+        "<b>Weitergeben:</b> Unter jedem Befund (auch im Verlauf), unter dem Ergebnis der Heizkörper-Messung und unter jeder Antwort von Claude stehen <b>Kopieren</b>, <b>Teilen</b> (an eine App, z. B. WhatsApp oder E-Mail – in der Android-App von Home Assistant erscheint „Teilen mit …“, dort „Nur einmal“ wählen) und <b>Als Aufgabe</b> (Formular „Neue Aufgabe“ von peBs Familienaufgaben, vorausgefüllt über dieser Seite, Tag #Haus).",
         "<b>Speichern</b> (z. B. Gerätedaten): Der Knopf blinkt „Wird gespeichert …“ und zeigt danach „✓ Gespeichert“ – klappt es nicht, steht dort rot „✗ Nicht gespeichert“ mit dem Grund darunter.",
         "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
       ]);
@@ -1216,6 +1544,7 @@
         "Unter Haushaltsgeräte → „Gerätedaten und Typenschilder“ trägst du Hersteller, Modell und den Verbrauch laut Energielabel ein und fotografierst das Typenschild – dann vergleicht die Analyse das Gerät mit sich selbst. Das kleine Auge in einer Kachel blendet eine Messsteckdose, die kein echtes Gerät ist, für immer aus.",
         this._cfg.verlauf !== false ? "<b>Verlauf</b> zeigt alle Befunde mit Texten, Kosten und Antworten nach Tagen – auch die, die gerade nicht mehr angezeigt werden." : "",
         "<b>Rückfrage an Claude</b> unter jedem Befund und am Ende jedes Bereichs (im Verlauf auch zu nicht mehr angezeigten Befunden): Frage oder Auftrag eintippen, Zeitpunkt wählen, senden. Eine neue Antwort ist grün markiert – „neue Antwort“ am Befund, die Zahl am Bereich.",
+        "<b>Kopieren, Teilen, Als Aufgabe</b> unter jedem Befund (über „So gewollt“ usw.): mit Stufe und Titel, Kosten, Text, Warum, Tipp, Vergleichswert, Bereich und deiner Antwort – im Verlauf auch mit dem Zeitraum. Als Aufgabe: Titel = Befund, Notiz = alles davon. Danach steht dort „Als Aufgabe angelegt: …“ mit Link – gemerkt auf diesem Gerät (Browser bzw. App).",
       ]);
     }
 
@@ -1236,7 +1565,7 @@
         "Mit Anlegefühlern an Vor- und Rücklauf misst die Integration, wie viel Wärme an jedem Heizkörper ankommt und ob ein Raum vom Flur-Heizkörper abhängt.",
         "Ablauf: Fühler koppeln und zuordnen (durch Anwärmen in der Hand), Flur-Test – Flur wie immer, dann zu, dann wieder auf, je mindestens 12 Stunden –, danach ein Rundgang über die übrigen Heizkörper. Die Anleitung hier führt Schritt für Schritt, die Knöpfe gehen jeweils weiter.",
         "Während der Messung stehen die Thermostate der gemessenen Heizkörper auf der Messtemperatur (Standard 24 °C), damit die Ventile offen sind. Am Ende wird alles zurückgestellt.",
-        "Das Ergebnis zeigt je Heizkörper, wie die Vorlauftemperatur ankommt und wie groß die Spreizung ist – mit Urteil und Empfehlung.",
+        "Das Ergebnis zeigt je Heizkörper, wie die Vorlauftemperatur ankommt und wie groß die Spreizung ist – mit Urteil und Empfehlung. Darunter <b>Kopieren</b>, <b>Teilen</b> und <b>Als Aufgabe</b> für alle Ergebnisse zusammen (Tags #Haus, #Heizung).",
         "Ganz unten: <b>Rückfrage an Claude</b> zur Messung – Claude bekommt dafür Plan, Messpunkte und Ergebnisse und kann die Fühlerwerte lesen.",
       ]);
     }
@@ -1432,6 +1761,18 @@
       return html;
     }
 
+    /** Kopieren, Teilen, Als Aufgabe für einen Befund (auch im Verlauf): Kosten, Text, Warum, Tipp, Vergleichswert,
+     *  Bereich und deine Antwort. */
+    _befundWg(f, opt = {}) {
+      const a = f.antwort;
+      const antwort = a ? `Deine Antwort: ${{ gewollt: "So gewollt", geaendert: "Geändert", notiz: "Notiz" }[a.art] || a.art}${a.notiz ? ` – ${a.notiz}` : ""}` : "";
+      const bereich = opt.bereich || this._bereichName(befundBereich(f.befund || f.id));
+      const text = [f.kosten ? `Kosten: ${f.kosten}` : "", f.text, f.warum ? `Warum: ${f.warum}` : "", f.tipp ? `Tipp: ${f.tipp}` : "",
+        f.quelle ? `Vergleichswert: ${f.quelle}` : "", [bereich ? `Bereich: ${bereich}` : "", opt.verlauf ? zeitraumText(f) : ""].filter(Boolean).join(" · "), antwort]
+        .filter(Boolean).join("\n\n");
+      return PebsWeitergeben.knoepfe(this, { id: `${opt.verlauf ? "verlauf" : "befund"}:${f.id}`, titel: `${STUFE_TEXT[f.stufe] || "Info"}: ${f.titel}`, aufgabe: f.titel, text, quelle: HERKUNFT, tags: ["Haus"] });
+    }
+
     _befundHtml(f) {
       const k = `f|${f.id}`;
       const offen = this._istOffen(k, false);
@@ -1447,7 +1788,7 @@
         + (f.stufe === "warnung" || f.stufe === "alarm" ? `<span class="marke stufe-marke" style="background:${farbe}">${esc(STUFE_TEXT[f.stufe])}</span>` : "")
         + (a && a.art === "gewollt" ? `<span class="marke">gewollt</span>` : "")
         + (f.kosten_kurz ? `<span class="euro">${esc(f.kosten_kurz)}</span>` : "")
-        + `</summary><div class="koerper">${this._befundKoerper(f)}`
+        + `</summary><div class="koerper">${this._befundKoerper(f)}${this._befundWg(f)}`
         + `<div class="antwort"><textarea rows="2" data-entwurf="${esc(f.id)}" `
         + `placeholder="Grund oder Notiz (optional) – z. B. warum es so gewollt ist oder was du geändert hast">${esc(entwurf)}</textarea>`
         + `<div class="knoepfe klein">`
@@ -2006,6 +2347,7 @@
             + (e.kosten_kurz ? `<span class="euro">${esc(e.kosten_kurz)}</span>` : "")
             + `</summary><div class="koerper">${this._befundKoerper(e)}`
             + `<p class="quelle">Bereich: ${esc(namen[e.bereich] || e.bereich || "")}</p>`
+            + this._befundWg(e, { verlauf: true, bereich: namen[e.bereich] || e.bereich || "" })
             + (e.bis ? this._auftraegeHtml({ art: "befund", id: e.befund }) + this._frageDetails({ art: "befund", id: e.befund }, "Rückfrage an Claude", "v") : "")
             + `</div></details>`;
         }
@@ -2072,6 +2414,9 @@
             + `<td><b>${esc(e.titel)}</b><br><small>${esc(e.text)}</small>${e.empfehlung ? `<br><small><b>Tipp:</b> ${esc(e.empfehlung)}</small>` : ""}</td></tr>`;
         }
         html += `</table>`;
+        // Weitergeben: alle Ergebnisse der Messung als Text
+        const ergText = erg.map((e) => [`${e.heizkoerper}${e.thermostat_name ? ` (${e.thermostat_name})` : ""}: ${e.titel}`, e.text, e.empfehlung ? `Tipp: ${e.empfehlung}` : ""].filter(Boolean).join("\n")).join("\n\n");
+        html += PebsWeitergeben.knoepfe(this, { id: "messung:ergebnis", titel: `${v.titel || "Heizkörper-Messung"}: Ergebnis`, text: ergText, quelle: HERKUNFT, tags: ["Haus", "Heizung"] });
       }
       html += this._auftraegeHtml({ art: "bereich", id: "messung" })
         + this._frageDetails({ art: "bereich", id: "messung" }, "Frage an Claude zur Heizkörper-Messung");

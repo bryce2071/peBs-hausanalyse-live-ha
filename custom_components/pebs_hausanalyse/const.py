@@ -8,7 +8,7 @@ from typing import Any
 DOMAIN = "pebs_hausanalyse"
 NAME = "peBs Hausanalyse Live"
 GERAET = "Hausanalyse Live"
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 REPO = "https://github.com/bryce2071/peBs-hausanalyse-live-ha"
 
 # Karte (wird von der Integration ausgeliefert und auf allen Dashboards geladen)

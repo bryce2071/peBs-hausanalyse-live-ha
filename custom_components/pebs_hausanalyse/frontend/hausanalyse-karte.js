@@ -25,7 +25,7 @@
  */
 
 (() => {
-  const VERSION = "1.12.0";
+  const VERSION = "1.12.1";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -41,8 +41,11 @@
     inaktiv: "var(--disabled-text-color, #9e9e9e)",
   };
   const STUFE_TEXT = {
-    ok: "In Ordnung", info: "Info", hinweis: "Verbesserung", warnung: "Prüfen", alarm: "Störung", inaktiv: "nicht eingerichtet",
+    ok: "In Ordnung", info: "Info", hinweis: "Verbesserung", warnung: "Warnung", alarm: "Störung", inaktiv: "nicht eingerichtet",
   };
+  const STUFE_MEHRZAHL = { info: "Infos", hinweis: "Verbesserungen", warnung: "Warnungen", alarm: "Störungen" };
+  // diese Stufen zählt die Zusammenfassung oben – in derselben Reihenfolge stehen die Schildchen am Bereich
+  const GEZAEHLT = ["alarm", "warnung", "hinweis"];
   const KNOPF = {
     starten: ["Messung starten", "mdi:play"],
     weiter: ["Weiter", "mdi:skip-next"],
@@ -68,6 +71,29 @@
 
   const esc = (s) =>
     String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+  /** „1 Warnung“, „2 Warnungen“, „3 Verbesserungen“ … */
+  const anzahlText = (s, n) => `${n} ${n === 1 ? STUFE_TEXT[s] : STUFE_MEHRZAHL[s] || STUFE_TEXT[s]}`;
+
+  /** Befunde je Stufe eines Bereichs: vom Status-Sensor („stufen“, gleiche Quelle wie die Zusammenfassung oben),
+   *  bei älterer Integration aus den Befunden des Bereichs gezählt. */
+  const stufenZahlen = (bereich, befunde) => {
+    if (bereich && bereich.stufen && typeof bereich.stufen === "object") return bereich.stufen;
+    const zahlen = {};
+    for (const x of befunde || []) if (GEZAEHLT.includes(x.stufe)) zahlen[x.stufe] = (zahlen[x.stufe] || 0) + 1;
+    return zahlen;
+  };
+
+  /** Schildchen am Bereich: je Stufe eins mit eigener Zahl und Farbe – zusammen ergeben sie die Zahlen oben.
+   *  Ohne Zahlen (Befunde noch nicht geladen) nur die höchste Stufe ohne Zahl. */
+  const stufenChips = (zahlen, status) => {
+    const chips = GEZAEHLT.filter((s) => (zahlen && zahlen[s]) > 0)
+      .map((s) => `<span class="chip" style="background:${FARBE[s]}">${esc(anzahlText(s, zahlen[s]))}</span>`);
+    if (!chips.length && (RANG[status] ?? 0) >= RANG.hinweis) {
+      chips.push(`<span class="chip" style="background:${FARBE[status]}">${esc(STUFE_TEXT[status])}</span>`);
+    }
+    return chips.length ? `<span class="chips">${chips.join("")}</span>` : "";
+  };
 
   const zeit = (iso) => {
     const d = new Date(iso || "");
@@ -310,6 +336,7 @@
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     details.bereich > summary .mitte { flex: 1; min-width: 0; }
     .chip { font-size: 0.75em; padding: 2px 8px; border-radius: 10px; color: #fff; white-space: nowrap; }
+    .chips { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
     .pfeil { transition: transform 0.2s; color: var(--secondary-text-color); }
     details[open] > summary .pfeil { transform: rotate(180deg); }
     .inhalt { padding: 0 2px 10px 34px; }
@@ -347,6 +374,7 @@
     .filter button ha-icon { --mdc-icon-size: 16px; }
     .marke { font-size: 0.75em; padding: 1px 7px; border-radius: 10px; color: #fff; background: var(--success-color, #43a047);
       white-space: nowrap; align-self: center; }
+    details.befund > summary .marke.stufe-marke { align-self: flex-start; margin-top: 2px; }
     .antwort { margin: 8px 0 4px; }
     .antwort textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.92em; padding: 6px 8px; border-radius: 8px;
       border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); color: var(--primary-text-color);
@@ -1182,7 +1210,8 @@
 
     _hilfeBefunde() {
       return this._hilfe("befunde", "So funktioniert's", [
-        "Jeder Befund hat eine Stufe – Info, Verbesserung, Prüfen, Störung – und sagt, was ist, was es kostet oder sparen würde, warum es so ist und was du tun kannst.",
+        "Jeder Befund hat eine Stufe – Info (blaues Symbol), Verbesserung (gelb), Warnung (orange, bitte prüfen) oder Störung (rot) – und sagt, was ist, was es kostet oder sparen würde, warum es so ist und was du tun kannst.",
+        "<b>Zählen</b>: Oben steht, wie viele Störungen, Warnungen und Verbesserungen es gerade gibt. Die Schildchen an den Bereichen (und an der Heizkörper-Messung) zählen dieselben Befunde je Stufe getrennt – zusammen ergeben sie die Zahlen oben. Warnungen und Störungen tragen ihr Schildchen auch am Befund selbst. Infos zählen nicht mit.",
         "<b>Antworten</b>: „So gewollt“ macht den Befund grün, er zählt nicht mehr als Problem. „Geändert“ blendet ihn 12 Stunden aus; besteht er danach noch, kommt er mit „besteht weiterhin“ zurück. Oder nur eine Notiz – jeweils mit Grund.",
         "Unter Haushaltsgeräte → „Gerätedaten und Typenschilder“ trägst du Hersteller, Modell und den Verbrauch laut Energielabel ein und fotografierst das Typenschild – dann vergleicht die Analyse das Gerät mit sich selbst. Das kleine Auge in einer Kachel blendet eine Messsteckdose, die kein echtes Gerät ist, für immer aus.",
         this._cfg.verlauf !== false ? "<b>Verlauf</b> zeigt alle Befunde mit Texten, Kosten und Antworten nach Tagen – auch die, die gerade nicht mehr angezeigt werden." : "",
@@ -1218,12 +1247,11 @@
       const status = b.status || "ok";
       const befunde = attr.befunde || [];
       const offen = this._istOffen(`b|${b.key}`, (RANG[status] ?? 0) >= RANG.warnung);
-      const n = befunde.filter((x) => (RANG[x.stufe] ?? 0) >= RANG.hinweis).length;
       let html = `<details class="bereich"${offen ? " open" : ""} data-k="b|${esc(b.key)}"><summary>`
         + `<ha-icon icon="${esc(b.symbol || "mdi:circle")}" style="color:${FARBE[status] || FARBE.info}"></ha-icon>`
         + `<span class="mitte"><span class="name">${esc(b.name)}</span><span class="unter">${esc(b.zusammenfassung || "")}</span></span>`
         + this._rfChip(this._rfImBereich(b.key), true)
-        + (status !== "ok" && status !== "inaktiv" ? `<span class="chip" style="background:${FARBE[status]}">${n || ""} ${esc(STUFE_TEXT[status])}</span>` : "")
+        + (status !== "inaktiv" ? stufenChips(stufenZahlen(b, befunde), status) : "")
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
       const extra = attr.extra || {};
       if (attr.aktiv === false) {
@@ -1416,6 +1444,7 @@
         + `<ha-icon icon="${esc(f.symbol || "mdi:information-outline")}" style="color:${farbe}"></ha-icon>`
         + `<span class="t">${esc(f.titel)}</span>`
         + this._rfChip(this._rfFuer({ art: "befund", id: f.id }))
+        + (f.stufe === "warnung" || f.stufe === "alarm" ? `<span class="marke stufe-marke" style="background:${farbe}">${esc(STUFE_TEXT[f.stufe])}</span>` : "")
         + (a && a.art === "gewollt" ? `<span class="marke">gewollt</span>` : "")
         + (f.kosten_kurz ? `<span class="euro">${esc(f.kosten_kurz)}</span>` : "")
         + `</summary><div class="koerper">${this._befundKoerper(f)}`
@@ -1993,11 +2022,14 @@
       if (!s) return "";
       const v = s.attributes || {};
       const offen = this._istOffen("messung", ["zuordnung", "bereit", "messen", "warten", "zwischenergebnis"].includes(s.state) || !!this._cfg.nur_messung);
+      // Befunde der Messung zählen oben in der Zusammenfassung mit – deshalb auch hier ihre Schildchen
+      const mb = ((this._zustand(STATUS) || {}).attributes?.bereiche || []).find((x) => x.key === "messung");
       let html = `<details class="bereich messung"${offen ? " open" : ""} data-k="messung"><summary>`
         + `<ha-icon icon="mdi:clipboard-pulse-outline" style="color:var(--primary-color)"></ha-icon>`
         + `<span class="mitte"><span class="name">${esc(v.titel || "Heizkörper-Messung")}</span>`
         + `<span class="unter">${esc(v.runde && v.runden_gesamt ? `Runde ${v.runde} von ${v.runden_gesamt}` : "geführte Messung mit Anlegefühlern")}</span></span>`
         + this._rfChip(this._rfImBereich("messung"), true)
+        + (mb && mb.status !== "inaktiv" ? stufenChips(stufenZahlen(mb, null), mb.status) : "")
         + `<ha-icon class="pfeil" icon="mdi:chevron-double-down"></ha-icon></summary><div class="inhalt">`;
       html += this._hilfeMessung();
       if (typeof v.fortschritt === "number") {

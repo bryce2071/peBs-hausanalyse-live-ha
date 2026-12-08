@@ -262,6 +262,11 @@ async def test_ablauf_mit_messung(monkeypatch):
     assert status.native_value == "warnung"
     attr = status.extra_state_attributes
     assert attr["bereiche"] and attr["wichtigste"] and attr["zusammenfassung"]
+    # Schildchen je Stufe in der Karte: zusammen ergeben sie die Zahlen der Zusammenfassung oben
+    summe = {s: sum(b["stufen"].get(s, 0) for b in attr["bereiche"]) for s in ("alarm", "warnung", "hinweis")}
+    assert summe == {s: attr["anzahl"][s] for s in summe} and summe["warnung"] >= 1
+    assert all(set(b["stufen"]) <= set(summe) and all(n > 0 for n in b["stufen"].values()) for b in attr["bereiche"])
+    assert sensor.stufen_zahlen([{"stufe": "warnung"}, {"stufe": "warnung"}, {"stufe": "info"}, {"stufe": "ok"}]) == {"warnung": 2}
     wp = sensor.BereichSensor(a, "waermepumpe")
     assert wp.native_value == "warnung" and wp.extra_state_attributes["kennzahlen"]
     kz = sensor.KennzahlSensor(a, "cop_7_tage")

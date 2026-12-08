@@ -24,6 +24,14 @@ from .koordinator import Hausanalyse
 
 STUFEN_OPTIONEN = [*STUFEN, "inaktiv"]
 PHASEN = list(messung.PHASEN)
+GEZAEHLT = ("alarm", "warnung", "hinweis")
+
+
+def stufen_zahlen(befunde: list[dict[str, Any]]) -> dict[str, int]:
+    """Befunde je Stufe, die in der Zusammenfassung oben zählen (Störung, Warnung, Verbesserung) – nur die vorhandenen.
+    Die Karte zeigt daraus je Stufe ein Schildchen am Bereich; zusammen ergeben sie die Zahlen der Zusammenfassung."""
+    zahlen = {s: sum(1 for x in befunde if x.get("stufe") == s) for s in GEZAEHLT}
+    return {s: n for s, n in zahlen.items() if n}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
@@ -95,6 +103,7 @@ class StatusSensor(Basis):
                 "status": b.get("status") if b.get("aktiv", True) else "inaktiv",
                 "zusammenfassung": b.get("zusammenfassung"),
                 "anzahl": len(b.get("befunde") or []),
+                "stufen": stufen_zahlen(b.get("befunde") or []),
                 "entity_id": "sensor.hausanalyse_heizkoerper_messung" if key == "messung" else f"sensor.hausanalyse_{key}",
             })
         wichtig = [

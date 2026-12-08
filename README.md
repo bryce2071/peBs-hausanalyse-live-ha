@@ -30,10 +30,15 @@ Claude about any finding or area. German UI.*
 | Fenster | lange offen bei Kälte, gestern lange gekippt, Kontakte nicht erreichbar |
 | Messwerte | nicht verfügbare Sensoren, unbekannte Anwesenheit, Zähler mit Sprüngen |
 
-Jeder Befund hat **Stufe** (Info, Verbesserung, Prüfen, Störung), **Was ist**, **Kosten** (was es kostet oder sparen
+Jeder Befund hat **Stufe** (Info, Verbesserung, Warnung, Störung), **Was ist**, **Kosten** (was es kostet oder sparen
 würde, in € bzw. ct – bei Befunden ohne Geldwert steht „keine direkten“), **Warum**, **Tipp** und – bei Vergleichen –
 die **Quelle** des Vergleichswerts. Gerechnet wird mit dem eingestellten Strompreis; wo Sonnenstrom im Spiel ist, mit
 der entgangenen Einspeisevergütung.
+
+**Zählen:** Die Zusammenfassung oben nennt die Zahl der Störungen, Warnungen und Verbesserungen. In der Karte trägt jeder
+Bereich (und die Heizkörper-Messung) je Stufe ein eigenes Schildchen mit Zahl – zusammen ergeben sie die Zahlen oben;
+Warnungen und Störungen sind auch am Befund beschriftet. Infos zählen nicht mit. Die Zahlen je Bereich stehen am
+Status-Sensor unter `bereiche[].stufen`.
 
 **Antworten:** Auf jeden Befund lässt sich antworten – „So gewollt“ (wird grün und zählt nicht mehr als Problem),
 „Geändert“ (12 Stunden ausgeblendet, danach mit „besteht weiterhin“ zurück, falls er noch besteht) oder nur eine Notiz,

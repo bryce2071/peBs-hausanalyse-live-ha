@@ -362,7 +362,7 @@ assert.equal(istNeu({ status: "laeuft" }), false);
   assert.ok(html.includes('data-hilfe="rueckfragen"'));
   // Marker: am Befund „neue Antwort“, am Bereich nur die Zahl, an der Messung „in Arbeit“
   assert.ok(html.includes('<span class="t">Netzzähler sieht weniger, als die Wallbox lädt</span><span class="rf-chip neu" title="Neue Antwort von Claude"><ha-icon icon="mdi:robot-outline"></ha-icon>neue Antwort</span>'));
-  assert.ok(html.includes('<span class="rf-chip neu" title="Neue Antwort von Claude"><ha-icon icon="mdi:robot-outline"></ha-icon>1</span><span class="chip"'));
+  assert.ok(html.includes('<span class="rf-chip neu" title="Neue Antwort von Claude"><ha-icon icon="mdi:robot-outline"></ha-icon>1</span><span class="chips"><span class="chip"'));
   assert.ok(html.includes('<span class="rf-chip offen" title="Rückfrage an Claude in Arbeit"><ha-icon icon="mdi:chat-processing-outline"></ha-icon></span><ha-icon class="pfeil"'));
   // Antwort mit Zeilenumbruch und maskiertem HTML, Quellen, Vorschlag, Weitergeben
   assert.ok(html.includes("Der Zähler &lt;misst&gt; zu wenig.<br>Zweite Zeile."));
@@ -415,6 +415,59 @@ assert.equal(istNeu({ status: "laeuft" }), false);
   html = karteRf.shadowRoot.innerHTML;
   assert.ok(!html.includes('data-k="rueckfragen"') && html.includes('data-k="rf|bereich:strom"'));
   clearTimeout(karteRf._rfMeldungUhr);
+
+  // Stufen: je Stufe ein Schildchen mit Zahl (Mehrzahl richtig, Störung vor Warnung vor Verbesserung), „Warnung“ statt
+  // „Prüfen“, Warnungen am Befund beschriftet; Zahlen vom Status-Sensor (stufen), sonst aus den Befunden gezählt –
+  // auch an der Heizkörper-Messung, deren Befunde oben mitzählen
+  const karteSt = new HausanalyseKarte();
+  karteSt.setConfig({ rueckfragen: false });
+  karteSt.hass = {
+    states: {
+      "sensor.hausanalyse_status": { state: "alarm", last_updated: "1", attributes: { zusammenfassung: "z", bereiche: [
+        { key: "strom", name: "Strom & Verbrauch", status: "warnung", entity_id: "sensor.hausanalyse_strom" },
+        { key: "raeume", name: "Räume & Heizkörper", status: "alarm", stufen: { hinweis: 3, alarm: 2 }, entity_id: "sensor.hausanalyse_raeume" },
+        { key: "pv", name: "PV & Akku", status: "warnung", entity_id: "sensor.hausanalyse_pv" },
+        { key: "licht", name: "Licht", status: "ok", stufen: {}, entity_id: "sensor.hausanalyse_licht" },
+        { key: "messung", name: "Heizkörper-Messung", status: "hinweis", stufen: { hinweis: 1 }, entity_id: "sensor.hausanalyse_heizkoerper_messung" },
+      ] } },
+      "sensor.hausanalyse_strom": { state: "warnung", last_updated: "1", attributes: { kennzahlen: [], befunde: [
+        { id: "strom.bilanz", stufe: "warnung", titel: "Messwerte passen nicht zusammen", text: "t", kosten_kurz: "≈ 4 ct" },
+        { id: "strom.wallbox_netz", stufe: "warnung", titel: "Netzzähler sieht weniger", text: "t" },
+        { id: "strom.grundlast_messung", stufe: "hinweis", titel: "Grundlast: Messung unsicher", text: "t" },
+        { id: "strom.haushalt_vergleich", stufe: "info", titel: "Haushaltsstrom: Vergleich noch unsicher", text: "t" },
+        { id: "strom.gewollt", stufe: "ok", titel: "So gewollt", text: "t", antwort: { art: "gewollt" } },
+      ] } },
+      "sensor.hausanalyse_raeume": { state: "alarm", last_updated: "1", attributes: { kennzahlen: [], befunde: [] } },
+      "sensor.hausanalyse_pv": { state: "warnung", last_updated: "1", attributes: { kennzahlen: [], befunde: [] } },
+      "sensor.hausanalyse_licht": { state: "ok", last_updated: "1", attributes: { kennzahlen: [], befunde: [] } },
+      "sensor.hausanalyse_heizkoerper_messung": { state: "warten", last_updated: "1", attributes: { titel: "Heizkörper-Messung", knoepfe: [] } },
+    },
+    callWS: async () => ({}), callService: async () => {},
+  };
+  html = karteSt.shadowRoot.innerHTML;
+  const kopfVon = (k) => {
+    const i = html.indexOf(`data-k="${k}"`);
+    assert.ok(i >= 0, k);
+    return html.slice(i, html.indexOf("</summary>", i));
+  };
+  const orange = "var(--warning-color, #ef6c00)";
+  assert.ok(kopfVon("b|strom").includes(`<span class="chips"><span class="chip" style="background:${orange}">2 Warnungen</span>`
+    + '<span class="chip" style="background:#f9a825">1 Verbesserung</span></span>'));
+  assert.ok(kopfVon("b|raeume").includes('<span class="chips"><span class="chip" style="background:var(--error-color, #db4437)">2 Störungen</span>'
+    + '<span class="chip" style="background:#f9a825">3 Verbesserungen</span></span>'));
+  // ohne Zahlen (Befunde noch nicht geladen): nur die Stufe; ohne Befunde kein Schildchen
+  assert.ok(kopfVon("b|pv").includes(`<span class="chips"><span class="chip" style="background:${orange}">Warnung</span></span>`));
+  assert.ok(!kopfVon("b|licht").includes('class="chip'));
+  assert.ok(kopfVon("messung").includes('<span class="chips"><span class="chip" style="background:#f9a825">1 Verbesserung</span></span>'));
+  assert.ok(!html.includes("Prüfen</span>"));
+  // am Befund: Warnungen (und Störungen) beschriftet, Verbesserungen und Infos nur mit ihrer Symbolfarbe
+  assert.ok(html.includes(`<span class="t">Messwerte passen nicht zusammen</span><span class="marke stufe-marke" style="background:${orange}">Warnung</span><span class="euro">≈ 4 ct</span>`));
+  assert.ok(html.includes(`<span class="t">Netzzähler sieht weniger</span><span class="marke stufe-marke" style="background:${orange}">Warnung</span></summary>`));
+  assert.ok(html.includes('<span class="t">Grundlast: Messung unsicher</span></summary>'));
+  assert.ok(html.includes('<span class="t">Haushaltsstrom: Vergleich noch unsicher</span></summary>'));
+  assert.ok(html.includes('<span class="t">So gewollt</span><span class="marke">gewollt</span></summary>'));
+  // die Erklärung nennt die Stufen und wie gezählt wird
+  assert.ok(html.includes("Warnung (orange, bitte prüfen)") && html.includes("zusammen ergeben sie die Zahlen oben"));
   console.log("Karte: alle Prüfungen bestanden");
 })().catch((err) => {
   console.error(err);

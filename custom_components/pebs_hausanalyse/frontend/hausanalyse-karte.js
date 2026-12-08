@@ -25,7 +25,7 @@
  */
 
 (() => {
-  const VERSION = "1.10.0";
+  const VERSION = "1.11.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -475,7 +475,177 @@
     .rf-meldung { font-size: 0.85em; color: var(--primary-color); margin: 4px 0; }
   `;
 
+  // ------------------------------------------------------------------ Rückmeldung beim Speichern (gleich in allen peBs-Karten)
+  // Der gedrückte Knopf blinkt „Wird gespeichert …“, danach steht dort „✓ Gespeichert“ oder „✗ Nicht gespeichert“ mit dem
+  // Grund darunter. Der Zustand hängt am Merkmal des Knopfs (Aktion, Formular, Kennung, Beschriftung) und übersteht so
+  // das Neuzeichnen der Karte. arbeit() meldet: false = nicht gespeichert, Text = nicht gespeichert mit Grund,
+  // Fehler werfen = nicht gespeichert mit Fehlertext, null = abgebrochen bzw. Rückfrage (keine Anzeige),
+  // alles andere = gespeichert.
+  class PebsSpeichern {
+    constructor(wurzel) {
+      this.wurzel = wurzel;
+      this.stand = null;
+      this.geaendert = new Set();
+      try {
+        const blatt = new CSSStyleSheet();
+        blatt.replaceSync(PebsSpeichern.STIL);
+        wurzel.adoptedStyleSheets = [...wurzel.adoptedStyleSheets, blatt];
+      } catch (e) {
+        /* ohne eigenen Stil: nur der Text am Knopf wechselt */
+      }
+      this.beobachter = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => this.anwenden());
+    }
+
+    static merkmal(knopf) {
+      const attr = (el) => [...el.attributes]
+        .filter((a) => /^(data-|id$|name$|value$|type$)/.test(a.name))
+        .map((a) => `${a.name}=${a.value}`).join(",");
+      const teile = [`${knopf.tagName}[${attr(knopf)}]`];
+      const form = knopf.closest("form");
+      if (form) {
+        teile.push(`form[${attr(form)}]`);
+        form.querySelectorAll('input[type="hidden"]').forEach((i) => teile.push(`${i.name}=${i.value}`));
+      }
+      for (let el = knopf.parentElement; el; el = el.parentElement) {
+        const d = el.dataset || {};
+        if (el !== form && (d.id || d.key || d.uid)) {
+          teile.push(`${el.tagName}[${d.id || ""},${d.key || ""},${d.uid || ""}]`);
+          break;
+        }
+      }
+      teile.push(knopf._pebsSp ? knopf._pebsSp.text : (knopf.textContent || "").trim());
+      return teile.join("|");
+    }
+
+    // arbeit ausführen und den Stand am Knopf zeigen; texte: {laeuft, ok, fehler} ersetzt die Standardtexte
+    async speichern(knopf, arbeit, texte = {}) {
+      if (!knopf || !knopf.isConnected) return arbeit();
+      const merkmal = PebsSpeichern.merkmal(knopf);
+      if (this.stand && this.stand.merkmal === merkmal && this.stand.phase === "laeuft") return undefined; // läuft schon
+      this.beenden();
+      const s = {
+        merkmal, phase: "laeuft", grund: "",
+        texte: { laeuft: "Wird gespeichert …", ok: "✓ Gespeichert", fehler: "✗ Nicht gespeichert", ...texte },
+      };
+      this.stand = s;
+      this.anwenden();
+      const beginn = Date.now();
+      let ergebnis;
+      let grund = "";
+      try {
+        ergebnis = await arbeit();
+      } catch (e) {
+        ergebnis = false;
+        grund = String(e?.message || e || "");
+      }
+      if (ergebnis === null && !grund) {
+        if (this.stand === s) this.beenden();
+        return null;
+      }
+      if (typeof ergebnis === "string") grund = ergebnis;
+      const ok = ergebnis !== false && typeof ergebnis !== "string" && !grund;
+      const rest = 450 - (Date.now() - beginn); // „Wird gespeichert …“ kurz sichtbar lassen
+      if (rest > 0) await new Promise((fertig) => setTimeout(fertig, rest));
+      if (this.stand !== s) return ergebnis;
+      s.phase = ok ? "ok" : "fehler";
+      s.grund = ok ? "" : grund;
+      this.anwenden();
+      clearTimeout(this.uhr);
+      this.uhr = setTimeout(() => {
+        if (this.stand === s) this.beenden();
+      }, ok ? 2500 : 6000);
+      return ergebnis;
+    }
+
+    anwenden() {
+      const s = this.stand;
+      if (!s || !this.wurzel) return;
+      this.beobachter?.disconnect();
+      try {
+        for (const k of this.wurzel.querySelectorAll("button")) {
+          const merk = k._pebsSp ? k._pebsSp.merkmal : PebsSpeichern.merkmal(k);
+          if (merk === s.merkmal) this.zeigen(k, s);
+        }
+      } finally {
+        this.beobachter?.observe(this.wurzel, { childList: true, subtree: true });
+      }
+    }
+
+    zeigen(k, s) {
+      if (!k._pebsSp) {
+        k._pebsSp = { merkmal: s.merkmal, html: k.innerHTML, text: (k.textContent || "").trim(), phase: "" };
+        this.geaendert.add(k);
+      }
+      if (k._pebsSp.phase === s.phase) return;
+      k._pebsSp.phase = s.phase;
+      k.classList.remove("pebs-sp-laeuft", "pebs-sp-ok", "pebs-sp-fehler");
+      k.classList.add(`pebs-sp-${s.phase}`);
+      k.textContent = s.texte[s.phase];
+      if (s.phase === "laeuft") k.setAttribute("aria-busy", "true");
+      else k.removeAttribute("aria-busy");
+      // Liegt der Knopf nach dem Neuzeichnen in einem zugeklappten Bereich, steht der Stand an dessen Überschrift
+      let zu = null;
+      for (let el = k.parentElement; el && el !== this.wurzel; el = el.parentElement) {
+        if (el.tagName === "DETAILS" && !el.open) zu = el;
+      }
+      const ueberschrift = zu && zu.querySelector(":scope > summary");
+      k._pebsSpMarke?.remove();
+      k._pebsSpMarke = null;
+      if (ueberschrift) {
+        const m = document.createElement("span");
+        m.className = `pebs-sp-marke pebs-sp-${s.phase}`;
+        m.textContent = s.texte[s.phase];
+        ueberschrift.appendChild(m);
+        k._pebsSpMarke = m;
+      }
+      k._pebsSpGrund?.remove();
+      if (s.phase === "fehler" && s.grund) {
+        const g = document.createElement("span");
+        g.className = "pebs-sp-grund";
+        g.setAttribute("role", "alert");
+        g.textContent = s.grund;
+        if (k.parentElement) k.parentElement.appendChild(g); // unter die Knopfreihe, nicht zwischen die Knöpfe
+        else k.insertAdjacentElement("afterend", g);
+        k._pebsSpGrund = g;
+      }
+    }
+
+    beenden() {
+      clearTimeout(this.uhr);
+      this.stand = null;
+      this.beobachter?.disconnect();
+      for (const k of this.geaendert) {
+        k._pebsSpGrund?.remove();
+        k._pebsSpMarke?.remove();
+        if (k.isConnected && k._pebsSp) {
+          k.innerHTML = k._pebsSp.html;
+          k.classList.remove("pebs-sp-laeuft", "pebs-sp-ok", "pebs-sp-fehler");
+          k.removeAttribute("aria-busy");
+        }
+        delete k._pebsSp;
+        delete k._pebsSpGrund;
+        delete k._pebsSpMarke;
+      }
+      this.geaendert.clear();
+    }
+  }
+  PebsSpeichern.STIL = `
+    .pebs-sp-laeuft { pointer-events:none; cursor:progress; animation:pebs-sp-blinken .9s ease-in-out infinite; }
+    .pebs-sp-ok { background:var(--success-color, #43a047) !important; border-color:var(--success-color, #43a047) !important; color:#fff !important; }
+    .pebs-sp-fehler { background:var(--error-color, #db4437) !important; border-color:var(--error-color, #db4437) !important; color:#fff !important; }
+    .pebs-sp-marke { display:inline-block; margin-left:8px; padding:1px 8px; border-radius:10px; font-size:.78rem; font-weight:600; vertical-align:middle; }
+    .pebs-sp-grund { display:block; flex-basis:100%; margin-top:4px; color:var(--error-color, #db4437); font-size:.8rem; line-height:1.3; }
+    @keyframes pebs-sp-blinken { 50% { opacity:.35; } }
+    @media (prefers-reduced-motion: reduce) { .pebs-sp-laeuft { animation:none; opacity:.6; } }
+  `;
+
   class HausanalyseKarte extends HTMLElement {
+    // Rückmeldung beim Speichern (Knopf blinkt, dann ✓ oder ✗)
+    get _sp() {
+      if (!this.__sp) this.__sp = new PebsSpeichern(this.shadowRoot);
+      return this.__sp;
+    }
+
     constructor() {
       super();
       this.attachShadow({ mode: "open" });
@@ -584,13 +754,15 @@
       this._zeichnen();
     }
 
-    async _dienst(name, daten) {
+    // still: kein Fenster bei einem Fehler – der Fehler steht dann in this._letzterFehler (z. B. unter dem Knopf)
+    async _dienst(name, daten, still = false) {
       try {
         await this._hass.callService(DOMAIN, name, daten || {});
         return true;
       } catch (err) {
+        this._letzterFehler = `Fehler: ${err && err.message ? err.message : err}`;
         // eslint-disable-next-line no-alert
-        alert(`Fehler: ${err && err.message ? err.message : err}`);
+        if (!still) alert(this._letzterFehler);
         return false;
       }
     }
@@ -659,6 +831,7 @@
         "Was an Zählern und Sensoren fehlt, wird ausgelassen. Welche genutzt werden, legst du unter Einstellungen → Geräte &amp; Dienste → peBs Hausanalyse Live → Konfigurieren fest.",
         "Bereiche mit Warnung oder Störung sind beim Öffnen aufgeklappt, die übrigen zu.",
         "<b>Rückfragen an Claude</b> – allgemein, zu jedem Bereich, jedem Befund und zur Heizkörper-Messung – beantwortet die Claude-Aufgabe des peBs Assistenten. Claude liest dafür die Analyse und die Messwerte (nur lesen) und ändert nichts selbst; Einzelheiten stehen bei „Rückfragen an Claude“.",
+        "<b>Speichern</b> (z. B. Gerätedaten): Der Knopf blinkt „Wird gespeichert …“ und zeigt danach „✓ Gespeichert“ – klappt es nicht, steht dort rot „✗ Nicht gespeichert“ mit dem Grund darunter.",
       ]);
     }
 
@@ -1695,12 +1868,14 @@
                 daten[z] = Number.isFinite(n) ? n : 0;
               }
             }
-            el.disabled = true;
-            if (await this._dienst("geraet_angaben", daten)) {
+            // Der Knopf zeigt „Wird gespeichert …“, dann „✓ Gespeichert“ oder „✗ Nicht gespeichert“ mit Grund
+            await this._sp.speichern(el, async () => {
+              this._letzterFehler = "";
+              if (!(await this._dienst("geraet_angaben", daten, true))) return this._letzterFehler || false;
               for (const s of [...this._entwuerfe.keys()]) if (s.startsWith(`g|${el.dataset.geraet}|`)) this._entwuerfe.delete(s);
               this._meldung(el.dataset.geraet, "Gerätedaten gespeichert.", 15000);
-            }
-            el.disabled = false;
+              return true;
+            });
           } else if (aktion === "geraet_ausblenden" || aktion === "geraet_einblenden") {
             el.disabled = true;
             await this._geraetAusblenden(el.dataset.geraet, el.dataset.name, aktion === "geraet_einblenden");

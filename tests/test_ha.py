@@ -322,6 +322,8 @@ async def test_ablauf_mit_messung(monkeypatch):
     assert "geraete.kuehlschrank_hoch" in {b["id"] for b in a.ergebnis["befunde"]}
 
     # Befund beantworten: gewollt mit Grund → grün, mit Antwort; zurücknehmen → wieder wie vorher
+    gemeldet: list[dict] = []
+    hass.services.fremd_anmelden("pebs_assistent", "verbund_status", lambda d: gemeldet.append(d) or {"ok": True})
     antwort = await a.async_beantworten("heizung.komfort_an_climate.h3", "gewollt", "  Ventile bewusst offen  ")
     assert antwort["antwort"]["notiz"] == "Ventile bewusst offen" and antwort["antwort"]["titel"].startswith("H3")
     b = next(x for x in a.ergebnis["befunde"] if x["id"] == "heizung.komfort_an_climate.h3")
@@ -330,6 +332,15 @@ async def test_ablauf_mit_messung(monkeypatch):
     await a.async_beantworten("heizung.komfort_an_climate.h3", "zuruecksetzen")
     b = next(x for x in a.ergebnis["befunde"] if x["id"] == "heizung.komfort_an_climate.h3")
     assert b["stufe"] == "info" and b["antwort"] is None
+    # peBs-Verbund (ab 1.19.0): Antworten gehen mit dem Schlüssel aus „Weitergeben“ an die Zentrale
+    for t in list(hass.aufgaben):
+        await t
+    from custom_components.pebs_hausanalyse import verbund
+    assert [m["status"] for m in gemeldet] == ["erledigt", "offen"]
+    assert gemeldet[0]["herkunft"] == "pebs_hausanalyse" and gemeldet[0]["id"] == "befund:heizung.komfort_an_climate.h3"
+    assert gemeldet[0]["schluessel"] == verbund.befund_schluessel("heizung.komfort_an_climate.h3")
+    assert verbund.wg_schluessel("peBs Kontoauszüge", "hinweis:neu:777e94a5") == "w1hgpxyn"
+    assert verbund.meldung("x", "notiz", None, "") is None and verbund.meldung("x", "zuruecksetzen", None, "") is None
     assert "antworten" in ha_attrappe.Store.gespeichert[f"pebs_hausanalyse.{eintrag.entry_id}"]
 
     # Verlauf: alle Befunde mit Texten gespeichert und abrufbar

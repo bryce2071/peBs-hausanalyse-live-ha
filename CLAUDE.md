@@ -43,3 +43,14 @@
 - Von selbst rollt die Karte nur über `PebsPosition.zeigen(el)`: nur so weit, dass der Anfang zu sehen ist
   (`{ ganz: true }`: das ganze Element, wenn es passt) – kein `scrollIntoView` mit `block: "start"`/`"center"`, nie von
   selbst ganz nach oben. `{ oben: true }` nur für Sprünge aus einer anderen Karte (Link mit Parameter).
+
+## peBs-Verbund (ab 1.19.0)
+
+- Zentrale im peBs Assistenten (ab 1.69.0, Beschreibung dort in `docs/verbund.md`). Keine eigenen Einträge, kein
+  `verbund_suchen`. `verbund.py` (ohne HA): `wg_schluessel` = `PebsWeitergeben.schluessel` der Karte (Quelle `QUELLE`
+  = `HERKUNFT` der Karte), `befund_schluessel` (id `befund:<Kennung>` in „Weitergeben“ – ändert sich die id in der
+  Karte, hier mitziehen), `meldung`: „So gewollt“/„Geändert“ → erledigt, „Zurücksetzen“ danach → offen, Notiz nichts.
+  `koordinator.async_beantworten` → `_verbund_melden` an `pebs_assistent.verbund_status` (die Zentrale hakt Aufgaben
+  in peBs Familienaufgaben ab und legt Claude-Fragen ab). Karte: gemeinsamer Baustein `PebsVerbund` (gleich in allen
+  peBs-Karten, nach „Weitergeben“), Zeile in `_befundWg` (Befund und Verlauf, gleiche id wie „Weitergeben“). Hilfe in
+  `_hilfeAllgemein` und `_hilfeBefunde`. Test in `tests/test_ha.py` (Befund beantworten).

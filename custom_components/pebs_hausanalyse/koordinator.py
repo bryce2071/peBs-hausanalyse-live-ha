@@ -24,7 +24,7 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import datenquellen
+from . import datenquellen, verbund
 from .analyse import messung, motor
 from .analyse import verlauf as befund_verlauf
 from .analyse.basis import Daten
@@ -527,6 +527,8 @@ class Hausanalyse:
     async def async_beantworten(self, befund_id: str, antwort: str, notiz: str | None = None) -> dict[str, Any]:
         """Antwort auf einen Befund: gewollt, geaendert, notiz (nur Text) oder zuruecksetzen."""
         antworten = dict(self.zustand.get("antworten") or {})
+        vorher = antworten.get(befund_id)
+        titel = (self._befund(befund_id) or {}).get("titel") or (vorher or {}).get("titel") or ""
         if antwort == "zuruecksetzen":
             antworten.pop(befund_id, None)
         else:
@@ -543,8 +545,25 @@ class Hausanalyse:
             }
         self.zustand["antworten"] = antworten
         self._speichern()
+        self._verbund_melden(verbund.meldung(befund_id, antwort, vorher, titel))
         await self.async_analysieren(f"Antwort {antwort}", voll=False)
         return {"befund_id": befund_id, "antwort": antworten.get(befund_id)}
+
+    def _verbund_melden(self, m: dict[str, Any] | None) -> None:
+        """peBs-Verbund (ab 1.19.0): Antwort auf einen Befund an die Zentrale im peBs Assistenten – sie schließt
+        Aufgaben und Claude-Fragen, die über „Weitergeben“ aus dem Befund entstanden sind."""
+        if not m or not self.hass.services.has_service("pebs_assistent", "verbund_status"):
+            return
+
+        async def melden() -> None:
+            try:
+                async with asyncio.timeout(30):
+                    await self.hass.services.async_call("pebs_assistent", "verbund_status",
+                                                        {"herkunft": DOMAIN, **m}, blocking=True)
+            except Exception as err:  # noqa: BLE001 – ohne Zentrale bleibt alles hier, wie es ist
+                _LOGGER.debug("Hausanalyse: Meldung an den peBs-Verbund fehlgeschlagen: %s", err)
+
+        self.hass.async_create_task(melden())
 
     async def async_ausblenden(self, befund_id: str, tage: float) -> None:
         aus = dict(self.zustand.get("ausgeblendet") or {})

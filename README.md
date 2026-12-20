@@ -84,6 +84,9 @@ Claude stellen – sofort, in 1–12 Stunden, heute Mittag, heute Abend, morgen 
 - Ungelesene Antworten sind grün markiert – „neue Antwort“ am Befund, die Zahl am Bereich und oben. Antworten lassen
   sich kopieren, teilen (an eine App) und als Aufgabe in
   [peBs Familienaufgaben](https://github.com/bryce2071/peBs-ha_familytasks) anlegen (Tag #Haus, mit Link zur Aufgabe).
+- **Claude antworten (ab 1.18):** Unter der neuesten Antwort von Claude zu einem Thema steht „Antworten“ – das Feld
+  öffnet sich genau dort (oben in der Liste wie beim Bereich bzw. Befund). Die Antwort geht als neue Rückfrage zum selben
+  Thema; Claude bekommt dabei die letzten Fragen und Antworten dazu (`frueher`).
 - Gespeichert in `.storage/pebs_hausanalyse.<eintrag>.rueckfragen`; am Status-Sensor stehen `rueckfragen_offen`,
   `rueckfragen_neu` und `rueckfragen_stand` (nicht in der Datenbank).
 

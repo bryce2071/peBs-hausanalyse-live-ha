@@ -393,6 +393,21 @@ assert.equal(istNeu({ status: "laeuft" }), false);
   await karteRf._rfAktion({ dataset: { auftrag: "h1", nr: "0" }, disabled: false }, "rf_uebernehmen");
   rfDienst = rfAufrufe.filter((n) => n.service === "auftrag").pop();
   assert.deepEqual(rfDienst.service_data, { aktion: "uebernehmen", auftrag: "h1", vorschlag: 0 });
+  // Antworten: Knopf nur unter der neuesten beantworteten Rückfrage je Bezug, Feld direkt darunter, die Antwort geht als
+  // neue Rückfrage zum selben Bezug
+  html = karteRf.shadowRoot.innerHTML;
+  assert.ok(html.includes('data-aktion="rf_antworten" data-auftrag="h1"') && html.includes('data-aktion="rf_antworten" data-auftrag="h3"'));
+  assert.ok(!html.includes('data-aktion="rf_antworten" data-auftrag="h2"') && !html.includes('data-aktion="rf_antworten" data-auftrag="h4"'));
+  // dieselbe Rückfrage steht oben und beim Befund – das Feld öffnet sich nur, wo getippt wurde
+  await karteRf._rfAktion({ dataset: { auftrag: "h1", ort: "oben" } }, "rf_antworten");
+  html = karteRf.shadowRoot.innerHTML;
+  assert.ok(html.includes('<div class="rf-form rf-antwort"><textarea rows="2" data-rf="antwort:oben:h1"'));
+  assert.equal(html.split('class="rf-form rf-antwort"').length, 2);
+  await karteRf._rfFragen({ dataset: { art: "befund", id: "strom.netz_wallbox", auf: "h1", ort: "oben" }, disabled: false,
+    closest: () => ({ querySelector: (sel) => (sel === "textarea" ? { value: " Passt so. " } : { value: "sofort" }) }) });
+  rfDienst = rfAufrufe.filter((n) => n.service === "auftrag").pop();
+  assert.deepEqual(rfDienst.service_data, { aktion: "neu", text: "Passt so.", wann: "sofort", befund_id: "strom.netz_wallbox" });
+  assert.ok(!karteRf._rfAntwortAuf.has("oben|h1") && !karteRf.shadowRoot.innerHTML.includes('data-rf="antwort:oben:h1"'));
   // gelesen: einmal melden, Marker weg, bis zum Neuladen grün umrandet
   karteRf._alsGelesen("h1");
   karteRf._alsGelesen("h1");

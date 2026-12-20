@@ -26,7 +26,7 @@
  */
 
 (() => {
-  const VERSION = "1.17.0";
+  const VERSION = "1.18.0";
   const TYP = "hausanalyse-karte";
   const DOMAIN = "pebs_hausanalyse";
   const STATUS = "sensor.hausanalyse_status";
@@ -502,6 +502,7 @@
     details.rf-aeltere { border: none; }
     details.rf-aeltere > summary { cursor: pointer; list-style: none; color: var(--secondary-text-color); font-size: 0.85em; padding: 6px 0; }
     .rf-meldung { font-size: 0.85em; color: var(--primary-color); margin: 4px 0; }
+    .rf-antwort { margin: 4px 0 4px 22px; padding-left: 8px; border-left: 2px solid var(--primary-color); } .rf-antwort > .klein { opacity: .8; }
   `;
 
   // ------------------------------------------------------------------ Position halten (gleich in allen peBs-Karten)
@@ -2319,6 +2320,7 @@
       this._rfFehler = "";
       this._rfEntwurf = {};
       this._rfMeldung = null;
+      this._rfAntwortAuf = new Set(); // „Ort|Rückfrage“, unter denen das Feld „Antworten“ offen ist
       this._neuGezeigt = new Set(); // beim Ansehen neu – bleiben grün umrandet, bis die Seite neu geladen wird
       this._gelesenGesendet = new Set();
     }
@@ -2480,7 +2482,7 @@
         "Kosten rechnet die Analyse mit deinem Strompreis; wo Sonnenstrom im Spiel ist, mit der entgangenen Einspeisevergütung.",
         "Was an Zählern und Sensoren fehlt, wird ausgelassen. Welche genutzt werden, legst du unter Einstellungen → Geräte &amp; Dienste → peBs Hausanalyse Live → Konfigurieren fest.",
         "Bereiche mit Warnung oder Störung sind beim Öffnen aufgeklappt, die übrigen zu.",
-        "<b>Rückfragen an Claude</b> – allgemein, zu jedem Bereich, jedem Befund und zur Heizkörper-Messung – beantwortet die Claude-Aufgabe des peBs Assistenten. Claude liest dafür die Analyse und die Messwerte (nur lesen) und ändert nichts selbst; Einzelheiten stehen bei „Rückfragen an Claude“.",
+        "<b>Rückfragen an Claude</b> – allgemein, zu jedem Bereich, jedem Befund und zur Heizkörper-Messung – beantwortet die Claude-Aufgabe des peBs Assistenten. Claude liest dafür die Analyse und die Messwerte (nur lesen) und ändert nichts selbst; Einzelheiten stehen bei „Rückfragen an Claude“. Unter der neuesten Antwort steht <b>Antworten</b> (neu in 1.18): Das Feld öffnet sich direkt darunter.",
         "<b>Weitergeben:</b> Unter jedem Befund (auch im Verlauf), unter dem Ergebnis der Heizkörper-Messung und unter jeder Antwort von Claude stehen <b>Kopieren</b>, <b>Teilen</b> (an eine App, z. B. WhatsApp oder E-Mail – in der Android-App von Home Assistant erscheint „Teilen mit …“, dort „Nur einmal“ wählen) und <b>Als Aufgabe</b> (Formular „Neue Aufgabe“ von peBs Familienaufgaben, vorausgefüllt über dieser Seite, Tag #Haus).",
         "<b>Speichern</b> (z. B. Gerätedaten): Der Knopf blinkt „Wird gespeichert …“ und zeigt danach „✓ Gespeichert“ – klappt es nicht, steht dort rot „✗ Nicht gespeichert“ mit dem Grund darunter.",
         "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
@@ -2510,6 +2512,7 @@
         "<b>Vorschläge</b> unter einer Antwort übernimmst du mit „Übernehmen“: einen Befund beantworten (so gewollt, geändert, Notiz) oder ein paar Tage ausblenden, Gerätedaten eintragen (z. B. Verbrauch laut Energielabel) oder eine Einstellung der Integration ändern – dafür startet die Hausanalyse neu.",
         "Ungelesene Antworten sind grün markiert: „neue Antwort“ am Befund, die Zahl am Bereich und hier oben. Gelesen ist eine Antwort, sobald sie aufgeklappt zu sehen ist; bis zum Neuladen der Seite bleibt sie grün umrandet.",
         "Jede Antwort lässt sich <b>kopieren</b>, <b>teilen</b> (an eine App, z. B. WhatsApp oder E-Mail – in der Android-App von Home Assistant dort „Nur einmal“ wählen) und <b>als Aufgabe</b> in peBs Familienaufgaben anlegen (Tag #Haus); darunter steht dann ein Link zur Aufgabe.",
+        "<b>Claude antworten (neu in 1.18):</b> Unter der neuesten Antwort von Claude – allgemein, zu einem Bereich, einem Befund oder zur Messung – steht <b>Antworten</b>. Das Feld öffnet sich genau dort, auch hier oben in der Liste, ohne irgendwo anders hinzuspringen. Deine Antwort geht als neue Rückfrage zum selben Thema, und Claude sieht dabei die Frage und seine Antwort davor.",
         "„Abbrechen“ nimmt eine offene Rückfrage zurück, „Entfernen“ löscht eine erledigte. Antworten bleiben gespeichert, je Befund bzw. Bereich die letzten 20.",
       ]);
     }
@@ -2914,10 +2917,11 @@
         + `<ha-icon icon="mdi:send"></ha-icon>Senden</button></div></div></details>`;
     }
 
-    _auftraegeHtml(bezug) {
+    /** ``ort`` trennt gleiche Rückfragen an verschiedenen Stellen (z. B. im Verlauf) – für das Feld „Antworten“. */
+    _auftraegeHtml(bezug, ort = "") {
       if (!this._rfDa()) return "";
       const liste = this._rfFuer(bezug);
-      return liste.length ? `<div class="auftraege">${liste.map((x) => this._auftragHtml(x)).join("")}</div>` : "";
+      return liste.length ? `<div class="auftraege">${liste.map((x) => this._auftragHtml(x, false, ort)).join("")}</div>` : "";
     }
 
     _bezugText(bezug) {
@@ -2937,7 +2941,7 @@
       return esc(q.titel || "");
     }
 
-    _auftragHtml(x, mitBezug = false) {
+    _auftragHtml(x, mitBezug = false, ort = "") {
       const st = (this._rf && this._rf.assistent) || {};
       const lauf = `beim nächsten geplanten Lauf${st.naechster_lauf ? ` (${zeitText(st.naechster_lauf)})` : ""}`;
       const stand = {
@@ -2966,10 +2970,45 @@
         html += `<div class="a-antwort"><ha-icon icon="mdi:robot-outline"></ha-icon><div><div class="antwort-text">${mehrzeilig(x.antwort)}</div>`
           + `${quellen ? `<div class="quellen">Quellen: ${quellen}</div>` : ""}${vorschlaege}${aufgaben}</div></div>`;
       }
-      const weitergeben = x.antwort ? this._antwortKnoepfe(x) : "";
+      // dieselbe Rückfrage steht oben in der Liste und beim Bereich bzw. Befund: das Feld nur dort, wo getippt wurde
+      const platz = mitBezug ? "oben" : ort || "b";
+      const auf = this._rfAntwortAuf.has(`${platz}|${x.id}`);
+      const antworten = this._rfAntwortenMoeglich(x)
+        ? `<button data-aktion="rf_antworten" data-auftrag="${esc(x.id)}" data-ort="${platz}" title="Claude direkt hier antworten – Claude sieht dabei die Frage und seine Antwort davor"><ha-icon icon="mdi:reply-outline"></ha-icon>Antworten</button>`
+        : "";
+      const weitergeben = antworten + (x.antwort ? this._antwortKnoepfe(x) : "");
+      const ak = `antwort:${platz}:${x.id}`;
+      const meldung = this._rfMeldung && this._rfMeldung.k === ak ? `<div class="rf-meldung">${esc(this._rfMeldung.text)}</div>` : "";
       html += `<div class="knoepfe klein">${weitergeben}<button class="${offen ? "" : "gefahr"}${weitergeben ? " rechts" : ""}" `
-        + `data-aktion="${offen ? "rf_abbrechen" : "rf_entfernen"}" data-auftrag="${esc(x.id)}">${offen ? "Abbrechen" : "Entfernen"}</button></div></div>`;
+        + `data-aktion="${offen ? "rf_abbrechen" : "rf_entfernen"}" data-auftrag="${esc(x.id)}">${offen ? "Abbrechen" : "Entfernen"}</button></div>`
+        + `${antworten && auf ? this._rfAntwortFormHtml(x, platz) : ""}${meldung}</div>`;
       return html;
+    }
+
+    /** „Antworten“ nur unter der neuesten Rückfrage zum selben Bezug, wenn sie beantwortet ist – kommt danach schon eine
+     * neue, wartet man auf deren Antwort. */
+    _rfAntwortenMoeglich(x) {
+      if (!this._rfDa() || x.status !== "beantwortet" || !x.antwort) return false;
+      const zeit = (y) => Date.parse(y.erstellt || "") || 0;
+      const liste = this._rfFuer(x.bezug);
+      const neueste = liste.reduce((n, y) => (!n || zeit(y) >= zeit(n) ? y : n), null);
+      return !!neueste && neueste.id === x.id;
+    }
+
+    /** Feld für die Antwort direkt unter der Antwort von Claude: geht als neue Rückfrage zum selben Bezug – Claude bekommt
+     * dabei die letzten Fragen und Antworten dazu (frueher) und sieht so, worauf du antwortest. */
+    _rfAntwortFormHtml(x, platz) {
+      const k = `antwort:${platz}:${x.id}`;
+      const entwurf = this._rfEntwurf[k] || {};
+      const opt = wannOptionen(this._rf);
+      const wahl = opt.some(([w]) => w === entwurf.wann) ? entwurf.wann : "sofort";
+      const b = x.bezug || { art: "allgemein", id: "" };
+      return `<div class="rf-form rf-antwort"><textarea rows="2" data-rf="${esc(k)}" placeholder="Deine Antwort – z. B. „Passt so, ist für mich in Ordnung“ oder eine Nachfrage">${esc(entwurf.text || "")}</textarea>`
+        + `<div class="rf-zeile knoepfe klein"><select data-rf-wann="${esc(k)}" aria-label="Wann?">`
+        + opt.map(([w, n]) => `<option value="${esc(w)}"${w === wahl ? " selected" : ""}>${esc(n)}</option>`).join("")
+        + `</select><button class="haupt" data-aktion="rf_fragen" data-art="${esc(b.art || "allgemein")}" data-id="${esc(b.id || "")}" data-auf="${esc(x.id)}" data-ort="${platz}">`
+        + `<ha-icon icon="mdi:send"></ha-icon>Senden</button><button data-aktion="rf_antworten" data-auftrag="${esc(x.id)}" data-ort="${platz}">Abbrechen</button></div>`
+        + `<div class="klein">Geht als neue Rückfrage zum selben Thema; Claude sieht dabei die Frage und seine Antwort davor.</div></div>`;
     }
 
     // ---------------------------------------------------------------- Antwort kopieren, teilen, als Aufgabe
@@ -3152,7 +3191,9 @@
 
     async _rfFragen(el) {
       const bezug = { art: el.dataset.art || "allgemein", id: el.dataset.id || "" };
-      const k = bezugKey(bezug);
+      const auf = el.dataset.auf || ""; // Antwort auf eine Antwort von Claude: eigenes Feld direkt darunter
+      const platz = el.dataset.ort || "";
+      const k = auf ? `antwort:${platz}:${auf}` : bezugKey(bezug);
       const form = el.closest(".rf-form");
       const feld = form && form.querySelector("textarea");
       const auswahl = form && form.querySelector("select");
@@ -3173,6 +3214,7 @@
       el.disabled = false;
       if (!r) return;
       delete this._rfEntwurf[k];
+      if (auf) this._rfAntwortAuf.delete(`${platz}|${auf}`);
       for (const key of [...this._offen.keys()]) if (key.startsWith("rf") && key.endsWith(`|${k}`)) this._offen.set(key, false);
       this._rfMeldungZeigen(k, r.hinweis || "Gesendet.");
       const aktiv = this.shadowRoot.activeElement;
@@ -3213,6 +3255,18 @@
       }
       const x = this._auftraege().find((y) => y.id === el.dataset.auftrag);
       if (!x) return undefined;
+      if (aktion === "rf_antworten") {
+        const platz = el.dataset.ort || "";
+        const sk = `${platz}|${x.id}`;
+        if (this._rfAntwortAuf.has(sk)) this._rfAntwortAuf.delete(sk); else this._rfAntwortAuf.add(sk);
+        this._zeichnen();
+        const feld = [...this.shadowRoot.querySelectorAll("textarea[data-rf]")].find((t) => t.dataset.rf === `antwort:${platz}:${x.id}`);
+        if (feld && typeof feld.focus === "function") {
+          feld.focus({ preventScroll: true });
+          PebsPosition.zeigen((feld.closest && feld.closest(".rf-antwort")) || feld, { ganz: true });
+        }
+        return undefined;
+      }
       if (aktion === "rf_kopieren") return this._antwortKopieren(el, x);
       if (aktion === "rf_teilen") return this._antwortTeilen(el, x);
       if (aktion === "rf_aufgabe") return this._alsAufgabe(el, x);
@@ -3302,7 +3356,7 @@
             + `</summary><div class="koerper">${this._befundKoerper(e)}`
             + `<p class="quelle">Bereich: ${esc(namen[e.bereich] || e.bereich || "")}</p>`
             + this._befundWg(e, { verlauf: true, bereich: namen[e.bereich] || e.bereich || "" })
-            + (e.bis ? this._auftraegeHtml({ art: "befund", id: e.befund }) + this._frageDetails({ art: "befund", id: e.befund }, "Rückfrage an Claude", "v") : "")
+            + (e.bis ? this._auftraegeHtml({ art: "befund", id: e.befund }, "v") + this._frageDetails({ art: "befund", id: e.befund }, "Rückfrage an Claude", "v") : "")
             + `</div></details>`;
         }
       }
